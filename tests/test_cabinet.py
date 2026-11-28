@@ -452,6 +452,54 @@ class AdminAndDocsTest(CabinetBase):
         )
         self.assertEqual(old.status_code, 401)
 
+    def test_supplier_blocks_and_restores_client_employee(self) -> None:
+        # Уволенного сотрудника нужно отключать отдельно от компании: раньше
+        # оставался только вариант «заблокировать всех» либо ничего.
+        admin = self._supplier()
+        token = csrf_from(admin.get("/ui/admin?tab=clients").text)
+        company_id, user_id = self.company["id"], self.user["id"]
+
+        blocked = admin.post(
+            f"/ui/admin/clients/{company_id}/users/{user_id}/block", data={"csrf_token": token}
+        )
+        self.assertEqual(blocked.status_code, 303)
+        self.assertIsNone(self.cabinet.user_by_id(user_id))
+        fresh = TestClient(app, follow_redirects=False)
+        self.assertEqual(
+            fresh.post(
+                "/cabinet/login", data={"email": self.user["email"], "password": self.password}
+            ).status_code,
+            401,
+        )
+        page = admin.get("/ui/admin?tab=clients")
+        self.assertIn(f"/users/{user_id}/restore", page.text)
+        self.assertIn("заблокирован", page.text)
+
+        restored = admin.post(
+            f"/ui/admin/clients/{company_id}/users/{user_id}/restore", data={"csrf_token": token}
+        )
+        self.assertEqual(restored.status_code, 303)
+        self.assertIsNotNone(self.cabinet.user_by_id(user_id))
+        self.assertEqual(
+            fresh.post(
+                "/cabinet/login", data={"email": self.user["email"], "password": self.password}
+            ).status_code,
+            303,
+        )
+
+    def test_block_client_employee_of_other_company_is_refused(self) -> None:
+        _, _other_company, other_user, _ = make_company()
+        admin = self._supplier()
+        token = csrf_from(admin.get("/ui/admin?tab=clients").text)
+        response = admin.post(
+            f"/ui/admin/clients/{self.company['id']}/users/{other_user['id']}/block",
+            data={"csrf_token": token},
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("не найден", unquote(response.headers["location"]))
+        # чужой сотрудник не тронут
+        self.assertIsNotNone(self.cabinet.user_by_id(other_user["id"]))
+
     def test_order_shows_supplier_request_status(self) -> None:
         order_id = self._order()
         page = self.client.get(f"/cabinet/orders/{order_id}")

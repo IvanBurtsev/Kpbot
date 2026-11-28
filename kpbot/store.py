@@ -1055,6 +1055,32 @@ class Store:
             conn.execute("UPDATE rfqs SET assignee = NULL WHERE assignee = ?", (user_id,))
             conn.execute("UPDATE users SET deleted_at = ? WHERE id = ?", (utcnow(), user_id))
 
+    def restore_user(self, user_id: str) -> User | None:
+        """Возвращает заблокированного человека.
+
+        Блокировка — это мягкое удаление, и она должна быть обратимой: иначе
+        ошибка в одном нажатии требует новую учётку, а заявки остаются на старой.
+        Возвращает пользователя для журнала или None, если блокировки не было.
+        """
+        with closing(self._connect()) as conn, conn:
+            row = conn.execute(
+                "SELECT id, email, role, name FROM users WHERE id = ? AND deleted_at IS NOT NULL",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute("UPDATE users SET deleted_at = NULL WHERE id = ?", (user_id,))
+        return User(id=row["id"], email=row["email"], role=row["role"], name=row["name"])
+
+    def blocked_users(self) -> list[User]:
+        """Кого заблокировали: без этого списка блокировка необратима из интерфейса."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, email, role, name FROM users WHERE deleted_at IS NOT NULL"
+                " ORDER BY role, email"
+            ).fetchall()
+        return [User(id=r["id"], email=r["email"], role=r["role"], name=r["name"]) for r in rows]
+
     def admin_count(self) -> int:
         with closing(self._connect()) as conn:
             return int(

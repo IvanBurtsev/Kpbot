@@ -382,19 +382,42 @@ class CabinetStore:
         user.pop("password_hash", None)
         return user
 
-    def list_users(self, company_id: str) -> list[dict]:
+    def list_users(self, company_id: str, include_blocked: bool = False) -> list[dict]:
+        """Пользователи компании. include_blocked — вместе с заблокированными.
+
+        Админке нужны обе половины: активных она показывает с кнопкой
+        «Заблокировать», а заблокированных — с «Вернуть». Без второго списка
+        блокировка необратима (и уволенный по ошибке остаётся без доступа навсегда).
+        """
         self.init_schema()
+        sql = (
+            "SELECT id, email, name, role, created_at, deleted_at FROM cabinet_users"
+            " WHERE company_id = ?"
+        )
+        if not include_blocked:
+            sql += " AND deleted_at IS NULL"
+        sql += " ORDER BY role, email"
         with closing(self._connect()) as conn:
-            rows = conn.execute(
-                "SELECT id, email, name, role, created_at FROM cabinet_users"
-                " WHERE company_id = ? AND deleted_at IS NULL ORDER BY role, email",
-                (company_id,),
-            ).fetchall()
+            rows = conn.execute(sql, (company_id,)).fetchall()
         return [dict(row) for row in rows]
 
     def delete_user(self, user_id: str) -> None:
+        """Блокирует пользователя кабинета: вход закрывается, история заказов остаётся."""
         with closing(self._connect()) as conn, conn:
             conn.execute("UPDATE cabinet_users SET deleted_at = ? WHERE id = ?", (_utcnow(), user_id))
+
+    def restore_user(self, user_id: str) -> dict | None:
+        """Возвращает заблокированного пользователя кабинета (или None)."""
+        with closing(self._connect()) as conn, conn:
+            row = conn.execute(
+                "SELECT id, email, name, role, company_id FROM cabinet_users"
+                " WHERE id = ? AND deleted_at IS NOT NULL",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute("UPDATE cabinet_users SET deleted_at = NULL WHERE id = ?", (user_id,))
+        return dict(row)
 
     # ---------- персональные цены и кратность ----------
 

@@ -207,6 +207,45 @@ class AdminPanelTest(unittest.TestCase):
         page = self.client.get("/ui")
         self.assertIn('href="/ui/admin"', page.text)
 
+    def test_blocked_user_can_be_restored(self) -> None:
+        # Блокировка — мягкое удаление, и она должна быть обратимой: иначе ошибка
+        # в одном нажатии требует новую учётку, а заявки остаются на старой.
+        user = store.create_user(email="restore-me@test.ru", password="password-1", role=ROLE_MANAGER)
+        token = csrf_from(self.client)
+        self.assertEqual(
+            self.client.post(f"/ui/admin/users/{user.id}/delete", data={"csrf_token": token}).status_code,
+            303,
+        )
+        self.assertIsNone(store.user_by_id(user.id))
+        page = self.client.get("/ui/admin/users")
+        self.assertIn("restore-me@test.ru", page.text)  # в списке заблокированных
+        self.assertIn(f"/ui/admin/users/{user.id}/restore", page.text)
+
+        response = self.client.post(f"/ui/admin/users/{user.id}/restore", data={"csrf_token": token})
+        self.assertEqual(response.status_code, 303)
+        restored = store.user_by_id(user.id)
+        self.assertIsNotNone(restored)
+        fresh = TestClient(app, follow_redirects=False)
+        login = fresh.post("/ui/login", data={"email": "restore-me@test.ru", "password": "password-1"})
+        self.assertEqual(login.status_code, 303)
+        self.assertNotIn(user.id, [item.id for item in store.blocked_users()])
+        self.assertIn("restore-me@test.ru", self.client.get("/ui/admin/users").text)
+
+    def test_restore_unknown_user_is_reported(self) -> None:
+        token = csrf_from(self.client)
+        response = self.client.post(
+            "/ui/admin/users/нет-такого/restore", data={"csrf_token": token}
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("не найден", unquote(response.headers["location"]))
+
+    def test_restore_requires_admin(self) -> None:
+        store.create_user(email="mgr-restore@test.ru", password="managerpass", role=ROLE_MANAGER)
+        manager = TestClient(app, follow_redirects=False)
+        manager.post("/ui/login", data={"email": "mgr-restore@test.ru", "password": "managerpass"})
+        response = manager.post("/ui/admin/users/x/restore", data={"csrf_token": "нет"})
+        self.assertEqual(response.status_code, 403)
+
     def test_signature_placeholders_are_visible_in_form(self) -> None:
         # Подстановки подписи — это текст письма, а не выражение шаблона.
         # Jinja съедала {{подписант}} как переменную: подсказка была пустой

@@ -1115,6 +1115,7 @@ def admin_context(request: Request) -> dict:
     db_path = current_supplier_db(settings.db_path)
     return {
         "users": store.users(),
+        "blocked_users": store.blocked_users(),
         "events": store.list_events(100),
         "pairs": store.learned_pairs(300),
         "learned_total": store.learned_count(),
@@ -1148,7 +1149,9 @@ async def render_admin(request: Request, *, tab: str = "state", flash: str = "")
         cabinet = CabinetStore(current_supplier_db(settings.db_path))
         companies = cabinet.list_companies()
         for company in companies:
-            company["users"] = cabinet.list_users(company["id"])
+            everyone = cabinet.list_users(company["id"], include_blocked=True)
+            company["users"] = [user for user in everyone if not user.get("deleted_at")]
+            company["blocked_users"] = [user for user in everyone if user.get("deleted_at")]
         context["clients"] = companies
     elif tab == "orders":
         orders = CabinetStore(current_supplier_db(settings.db_path)).all_orders()
@@ -1425,6 +1428,24 @@ async def ui_admin_user_delete(request: Request, user_id: str):
     )
 
 
+@app.post("/ui/admin/users/{user_id}/restore")
+async def ui_admin_user_restore(request: Request, user_id: str):
+    """Возвращает заблокированного: блокировка — мягкое удаление, а не приговор."""
+    denied = admin_only(request)
+    if denied is not None:
+        return denied
+    await verified_form(request)
+    restored = store.restore_user(user_id)
+    if restored is None:
+        return RedirectResponse(
+            f"/ui/admin/users?flash={quote('заблокированный пользователь не найден')}", status_code=303
+        )
+    store.log_event("user_restored", actor_of(request), restored.email)
+    return RedirectResponse(
+        f"/ui/admin/users?flash={quote('доступ вернули: ' + restored.email)}", status_code=303
+    )
+
+
 # ---------- ЛК клиента: управление из админки поставщика ----------
 
 
@@ -1558,6 +1579,52 @@ async def ui_admin_client_user_password(request: Request, company_id: str, user_
     store.log_event("client_password_reset", actor_of(request), user["email"])
     message = f"новый пароль для {user['email']}: {password} — покажите один раз"
     return await render_admin(request, tab="clients", flash=message[:300])
+
+
+@app.post("/ui/admin/clients/{company_id}/users/{user_id}/block")
+async def ui_admin_client_user_block(request: Request, company_id: str, user_id: str):
+    """Отзывает доступ сотруднику клиента, не трогая остальных.
+
+    Без этого уволенного сотрудника можно было отключить только вместе со всей
+    компанией — то есть вместе с действующими людьми покупателя.
+    """
+    denied = admin_only(request)
+    if denied is not None:
+        return denied
+    await verified_form(request)
+    cabinet = CabinetStore(current_supplier_db(settings.db_path))
+    user = cabinet.user_by_id(user_id)
+    if user is None or user["company_id"] != company_id:
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('пользователь не найден')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    cabinet.delete_user(user_id)
+    store.log_event("client_user_blocked", actor_of(request), user["email"])
+    return RedirectResponse(
+        f"/ui/admin?tab=clients&flash={quote('доступ закрыт: ' + user['email'])}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@app.post("/ui/admin/clients/{company_id}/users/{user_id}/restore")
+async def ui_admin_client_user_restore(request: Request, company_id: str, user_id: str):
+    denied = admin_only(request)
+    if denied is not None:
+        return denied
+    await verified_form(request)
+    cabinet = CabinetStore(current_supplier_db(settings.db_path))
+    restored = cabinet.restore_user(user_id)
+    if restored is None or restored["company_id"] != company_id:
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('заблокированный пользователь не найден')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    store.log_event("client_user_restored", actor_of(request), restored["email"])
+    return RedirectResponse(
+        f"/ui/admin?tab=clients&flash={quote('доступ вернули: ' + restored['email'])}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
 
 
 @app.post("/ui/admin/orders/{order_id}/status")

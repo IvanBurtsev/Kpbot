@@ -121,6 +121,30 @@
     в журнале остаются. Себя и последнего администратора заблокировать нельзя.
   </p>
 
+  {% if blocked_users %}
+  <h3>Заблокированные</h3>
+  <p class="muted small">Вход закрыт, история сохранена. Доступ можно вернуть.</p>
+  <table class="cards-table">
+    <thead><tr><th>Логин</th><th>Имя</th><th>Роль</th><th>Действия</th></tr></thead>
+    <tbody>
+      {% for user in blocked_users %}
+      <tr>
+        <td data-label="Логин">{{ user.email }}</td>
+        <td data-label="Имя">{{ user.name or "—" }}</td>
+        <td data-label="Роль"><span class="badge s-rejected">{{ user.role }}</span></td>
+        <td data-label="Действия">
+          <form method="post" action="/ui/admin/users/{{ user.id }}/restore" class="inline"
+                data-confirm="Вернуть доступ пользователю {{ user.email }}?">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="mini">Разблокировать</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
   <h3>Добавить</h3>
   <form method="post" action="/ui/admin/users" class="row">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -138,7 +162,8 @@
   <h2>Клиенты ЛК</h2>
   <p class="muted small">
     Компании-покупатели и их доступ в личный кабинет. Пароль показывается один раз —
-    передайте его клиенту. Блокировка компании запрещает вход.
+    передайте его клиенту. Блокировка компании запрещает вход всем её сотрудникам,
+    блокировка сотрудника — только ему; остальные продолжают работать.
   </p>
   <table class="cards-table">
     <thead><tr><th>Компания</th><th>ИНН</th><th>Статус</th><th>Пользователи</th><th>Действия</th></tr></thead>
@@ -160,15 +185,29 @@
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button class="mini" type="submit">Сбросить пароль</button>
             </form>
+            <form method="post" action="/ui/admin/clients/{{ c.id }}/users/{{ u.id }}/block" class="inline"
+                  data-confirm="Закрыть доступ {{ u.email }}? Остальные сотрудники клиента продолжат работать.">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="mini" type="submit">Заблокировать</button>
+            </form>
           </div>
           {% else %}<span class="muted">нет</span>{% endfor %}
+          {% for u in c.blocked_users %}
+          <div style="margin-bottom:4px" class="muted">
+            {{ u.email }} · {{ u.role }} <span class="badge s-rejected">заблокирован</span>
+            <form method="post" action="/ui/admin/clients/{{ c.id }}/users/{{ u.id }}/restore" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="mini" type="submit">Вернуть</button>
+            </form>
+          </div>
+          {% endfor %}
         </td>
         <td data-label="Действия">
           <div class="cell-actions">
             <form method="post" action="/ui/admin/clients/{{ c.id }}/status" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="status" value="{{ 'blocked' if c.status == 'active' else 'active' }}">
-              <button type="submit" class="mini">{{ "Заблокировать" if c.status == "active" else "Разблокировать" }}</button>
+              <button type="submit" class="mini">{{ "Заблокировать компанию" if c.status == "active" else "Разблокировать компанию" }}</button>
             </form>
             <form method="post" action="/ui/admin/clients/{{ c.id }}/users" class="line-form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
