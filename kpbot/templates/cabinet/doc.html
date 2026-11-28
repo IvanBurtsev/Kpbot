@@ -37,7 +37,7 @@
     <div style="text-align:right">
       <h1>{% if kind == "upd" %}Универсальный передаточный документ{% else %}{{ title }}{% endif %}</h1>
       <div>№ {{ order.number }}</div>
-      <div class="muted">от {{ order.created_at[:10] }}</div>
+      <div class="muted">от {{ order.created_at|date_local }}</div>
       {% if kind == "upd" %}<div class="small muted" style="margin-top:4px">Статус: 1 — счёт-фактура и передаточный документ</div>{% endif %}
     </div>
   </div>
@@ -58,7 +58,7 @@
   </div>
 
   <p class="muted small" style="margin-top:12px">
-    Основание: заказ покупателя {{ order.number }} от {{ order.created_at[:10] }}.
+    Основание: заказ покупателя {{ order.number }} от {{ order.created_at|date_local }}.
   </p>
 
   {% if kind == "upd" %}

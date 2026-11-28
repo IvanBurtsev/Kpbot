@@ -336,6 +336,12 @@ class Pipeline:
             if item is None or score < 0.55:
                 continue
             qty = trailing_quantity(segment)
+            if qty is None:
+                # Смысл подъёма — сохранить количество, когда забыли единицу.
+                # Обрывок без количества («20% нанято» из рассылки) ничего не даёт:
+                # единицу взять из прайса можно, а количество — нет. Раньше такие
+                # строки создавались и делали рассылку «заявкой».
+                continue
             promoted.append(
                 RfqLine(
                     idx=start + len(promoted),
@@ -346,11 +352,7 @@ class Pipeline:
                     matched_name=item.name,
                     match_score=score,
                     status=LineStatus.INVALID,
-                    note=(
-                        "единица не указана — подставлена из прайса, нужно подтверждение"
-                        if qty is not None
-                        else "не указано количество или единица измерения"
-                    ),
+                    note="единица не указана — подставлена из прайса, нужно подтверждение",
                 )
             )
         return promoted

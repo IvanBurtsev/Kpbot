@@ -553,6 +553,9 @@ class AdminAndDocsTest(CabinetBase):
         self.assertIn(self.cabinet.order(order_id)["number"], doc.text)
         self.assertIn("Всего к оплате", doc.text)
         self.assertIn("НДС", doc.text)
+        # дата документа — ДД.ММ.ГГГГ, а не срез ISO-строки 2026-11-28
+        self.assertRegex(doc.text, r"от \d{2}\.\d{2}\.\d{4}")
+        self.assertNotRegex(doc.text, r"от \d{4}-\d{2}-\d{2}")
         # реквизиты не настроены в тестовой базе — документ обязан сказать это прямо
         self.assertIn("Банковские реквизиты не заполнены", doc.text)
 
@@ -565,6 +568,8 @@ class AdminAndDocsTest(CabinetBase):
         self.assertIn("Акт сверки", act.text)
         self.assertIn("за период с", act.text)
         self.assertIn("Оборот за период", act.text)
+        self.assertRegex(act.text, r"за период с \d{2}\.\d{2}\.\d{4}")
+        self.assertNotRegex(act.text, r"за период с \d{4}-\d{2}-\d{2}")
 
         empty = self.client.get("/cabinet/documents/act?start=2035-01-01&end=2035-12-31")
         self.assertIn("за выбранный период заказов нет", empty.text)

@@ -191,5 +191,49 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("notified", actions)
 
 
+class NewsletterGateTest(unittest.TestCase):
+    """Рассылка не должна становиться заявкой из-за обрывка без количества."""
+
+    def setUp(self) -> None:
+        self.data_dir = make_data_dir("newsletter-gate")
+        self.store = Store(self.data_dir / "kpbot.sqlite3")
+        self.store.init_schema()
+        self.pipeline = Pipeline(
+            self.store,
+            Settings(
+                data_dir=self.data_dir,
+                api_key="test-key",
+                ui_password="test-pass",
+                session_secret="test-secret",
+                pdf_enabled=False,
+                llm_enabled=False,
+            ),
+        )
+        self.pipeline.ensure_price_list()
+
+    def test_fragment_without_quantity_is_not_a_request(self) -> None:
+        # «20% нанято» из рассылки Kwork поднималось в строку заявки (совпадение
+        # с прайсом 0.55 без количества) и делало рассылку карточкой.
+        _lines, _quote, is_request = self.pipeline.analyze("Новые проекты на бирже. 20% нанято")
+        self.assertFalse(is_request)
+        self.assertEqual(self.store.stats()["rfqs"], 0)
+
+    def test_item_without_unit_but_with_quantity_still_reaches_human(self) -> None:
+        # Ради этого подъём и существует: количество есть, единицы нет — человеку.
+        lines, _quote, is_request = self.pipeline.analyze("Уголок 50х50 — 10")
+        self.assertTrue(is_request)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(Decimal(lines[0].qty), Decimal("10"))
+
+    def test_newsletter_letter_is_skipped_on_ingest(self) -> None:
+        with self.assertRaises(NotAnRfq):
+            self.pipeline.process_eml_bytes(
+                build_eml("Новые проекты на бирже Kwork. 20% нанято. 5 000 Р"),
+                actor="test",
+            )
+        self.assertEqual(self.store.stats()["rfqs"], 0)
+
+
+
 if __name__ == "__main__":
     unittest.main()

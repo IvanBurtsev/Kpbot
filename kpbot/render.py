@@ -124,6 +124,28 @@ def dt_ru(value: object) -> str:
         return text[:16]
 
 
+def date_local(value: object) -> str:
+    """Дата для документа: время из базы (UTC) → местная дата сервиса, ДД.ММ.ГГГГ.
+
+    В счёте, УПД и акте дата печаталась срезом строки (`2026-11-28`), а в
+    российских первичных документах принят формат ДД.ММ.ГГГГ; к тому же вечерний
+    заказ по UTC попадал бы во вчерашний день.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = parsedate_to_datetime(text)
+        if parsed is not None:
+            return _to_ui_time(parsed).strftime("%d.%m.%Y")
+    except (TypeError, ValueError, IndexError):
+        pass
+    try:
+        return _to_ui_time(datetime.fromisoformat(text.replace("Z", "+00:00"))).strftime("%d.%m.%Y")
+    except ValueError:
+        return text[:10]
+
+
 def num_ru(value: object) -> str:
     """Число для интерфейса: 95.0 → «95», 8.4 → «8,4» (в русском — запятая)."""
     try:
@@ -137,6 +159,7 @@ def num_ru(value: object) -> str:
 _env.filters["rub"] = rub
 _env.filters["qty"] = _qty
 _env.filters["date_ru"] = date_ru
+_env.filters["date_local"] = date_local
 _env.filters["dt_ru"] = dt_ru
 _env.filters["num_ru"] = num_ru
 
