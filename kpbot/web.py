@@ -152,8 +152,14 @@ async def hardening(request: Request, call_next):
     tenant_token = supplier_db.set(request_tenant_path(request))
     client_token = client_db.set(client_tenant_db_from_request(request))
     request_token = _CURRENT_REQUEST.set(request)
+    # Номер запроса кладём в scope: он же попадёт на страницу ошибки, чтобы
+    # человек мог назвать его поддержке, а мы нашли строку в журнале.
+    request.scope["kpbot_request_id"] = request_id
     try:
         response = await call_next(request)
+    except Exception:
+        log.exception("req id=%s %s %s -> 500", request_id, request.method, request.url.path)
+        raise
     finally:
         _CURRENT_REQUEST.reset(request_token)
         client_db.reset(client_token)
@@ -486,6 +492,50 @@ def page(name: str, request: Request, *, code: int = 200, **context: object) -> 
 
 def login_redirect(request: Request) -> RedirectResponse:
     return RedirectResponse("/ui/login", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception) -> HTMLResponse:
+    """Одна понятная страница на любую необработанную ошибку.
+
+    Раньше браузер получал голое «Internal Server Error» без единой зацепки:
+    трассировка была в журнале, а связать её с действием человека было нечем.
+    Теперь на странице и в журнале один и тот же номер запроса, а трассировка
+    остаётся только в журнале — наружу её не отдаём.
+    """
+    request_id = (
+        request.scope.get("kpbot_request_id")
+        or request.headers.get("x-request-id")
+        or uuid.uuid4().hex[:12]
+    )
+    log.error(
+        "необработанная ошибка (%s) %s %s", request_id, request.method, request.url.path,
+        exc_info=exc,
+    )
+    body = f"""<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Внутренняя ошибка · kpbot</title></head>
+<body style="font:15px/1.6 -apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#14181f;
+             max-width:560px;margin:64px auto;padding:0 20px">
+<h1 style="font-size:20px;margin:0 0 12px">Внутренняя ошибка</h1>
+<p>Запрос не выполнен. Код для поддержки: <code>{request_id}</code>.</p>
+<p style="color:#6b7480">Повторите действие. Если ошибка повторяется — передайте код
+администратору: по нему в журнале найдётся точная причина. Если действие меняло данные,
+проверьте результат перед повтором.</p>
+<p><a href="/ui" style="color:#1a5fd0">Вернуться в интерфейс</a></p>
+</body></html>"""
+    return HTMLResponse(
+        body,
+        status_code=500,
+        headers={
+            "X-Request-ID": request_id,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
 
 
 # ---------- UI ----------
@@ -1060,7 +1110,9 @@ async def ui_setup_mail(request: Request):
 
 def admin_context(request: Request) -> dict:
     """Всё, что нужно любой вкладке админки: одна выборка, один рендер."""
-    db_path = settings.db_path
+    # Размер базы — той, в которой работает администратор: у клиента своя база,
+    # и цифра основной базы показывала бы ему чужой файл.
+    db_path = current_supplier_db(settings.db_path)
     return {
         "users": store.users(),
         "events": store.list_events(100),
@@ -1581,6 +1633,14 @@ async def ui_admin_learned_forget(request: Request):
         return denied
     form = await verified_form(request)
     key = str(form.get("key", "")).strip()
+    if "key" in form and not key:
+        # «Удалить» у конкретной пары приходит с ключом. Пустой ключ без явного
+        # «забыть всё» (эта форма поле key не отправляет) не должен стирать
+        # всё обучение: одна опечатка в разметке — и сервис разучен.
+        return RedirectResponse(
+            f"/ui/admin/learned?flash={quote('пустой ключ пары — ничего не удалено')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     removed = store.forget_learned(key or None)
     store.log_event("learned_forget", actor_of(request), key or "всё обучение")
     flash = f"удалено пар: {removed}"

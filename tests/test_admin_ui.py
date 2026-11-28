@@ -220,6 +220,47 @@ class AdminPanelTest(unittest.TestCase):
         for token in ("{{подписант}}", "{{компания}}", "{{телефон}}", "{{почта}}"):
             self.assertIn(token, shown, token)
 
+    def test_empty_key_does_not_wipe_learning(self) -> None:
+        # «Удалить» у пары приходит с ключом. Пустой ключ без формы «Забыть всё»
+        # не должен стирать всё обучение — иначе опечатка в разметке разучит сервис.
+        store.forget_learned(None)
+        try:
+            store.learn_match("уголок 50 на 50", "ANG-50")
+            token = csrf_from(self.client)
+            response = self.client.post(
+                "/ui/admin/learned/forget", data={"key": "", "csrf_token": token}
+            )
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(store.learned_count(), 1)
+        finally:
+            store.forget_learned(None)
+
+    def test_unhandled_error_page_has_request_id_without_traceback(self) -> None:
+        # Вместо голого «Internal Server Error» — страница с номером запроса:
+        # по нему в журнале находится причина, а трассировка наружу не уходит.
+        import asyncio
+
+        from starlette.requests import Request
+
+        from kpbot.web import unhandled_error
+
+        request = Request(
+            {
+                "type": "http", "method": "POST", "path": "/ui/admin/users",
+                "headers": [], "query_string": b"", "scheme": "http",
+                "server": ("test", 80), "client": ("127.0.0.1", 1),
+                "root_path": "", "http_version": "1.1",
+            }
+        )
+        request.scope["kpbot_request_id"] = "req-abc-123"
+        response = asyncio.run(unhandled_error(request, RuntimeError("секрет в тексте")))
+        body = response.body.decode()
+        self.assertEqual(response.status_code, 500)
+        self.assertIn("req-abc-123", body)
+        self.assertNotIn("Traceback", body)
+        self.assertNotIn("секрет в тексте", body)
+        self.assertEqual(response.headers["x-request-id"], "req-abc-123")
+
 
 if __name__ == "__main__":
     unittest.main()
