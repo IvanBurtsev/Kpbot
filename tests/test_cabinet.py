@@ -500,6 +500,36 @@ class AdminAndDocsTest(CabinetBase):
         # чужой сотрудник не тронут
         self.assertIsNotNone(self.cabinet.user_by_id(other_user["id"]))
 
+    def test_supplier_fixes_client_requisites(self) -> None:
+        # Реквизиты уходят в счёт и УПД: опечатку в ИНН, допущенную при создании,
+        # должно быть чем исправить.
+        admin = self._supplier()
+        token = csrf_from(admin.get("/ui/admin?tab=clients").text)
+        company_id = self.company["id"]
+        response = admin.post(
+            f"/ui/admin/clients/{company_id}/requisites",
+            data={
+                "csrf_token": token,
+                "name": "ООО Исправленное",
+                "inn": "7701234567",
+                "kpp": "770101001",
+            },
+        )
+        self.assertEqual(response.status_code, 303)
+        company = self.cabinet.company(company_id)
+        self.assertEqual(company["name"], "ООО Исправленное")
+        self.assertEqual(company["inn"], "7701234567")
+        self.assertEqual(company["kpp"], "770101001")
+
+        empty = admin.post(
+            f"/ui/admin/clients/{company_id}/requisites",
+            data={"csrf_token": token, "name": "   ", "inn": "1"},
+        )
+        self.assertEqual(empty.status_code, 303)
+        self.assertIn("пустым", unquote(empty.headers["location"]))
+        self.assertEqual(self.cabinet.company(company_id)["name"], "ООО Исправленное")
+        self.assertEqual(self.cabinet.company(company_id)["inn"], "7701234567")
+
     def test_order_shows_supplier_request_status(self) -> None:
         order_id = self._order()
         page = self.client.get(f"/cabinet/orders/{order_id}")

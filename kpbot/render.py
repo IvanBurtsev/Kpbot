@@ -265,6 +265,32 @@ def _doc_para(doc, text: str, size: int | None = None):
     return paragraph
 
 
+def _doc_logo(doc, company: dict[str, str]) -> None:
+    """Логотип компании в DOCX.
+
+    Поле «Логотип» в админке работало для HTML и PDF, а в DOCX его не было —
+    клиент получал документ без бренда. python-docx понимает png/jpeg/gif/bmp;
+    SVG и WebP пропускаем: КП важнее логотипа и не должно падать.
+    """
+    logo = str(company.get("logo") or "").strip()
+    if not logo.startswith("data:image/"):
+        return
+    head, _, payload = logo.partition(",")
+    kind = head.split(";")[0][len("data:image/"):].lower()
+    if kind not in {"png", "jpeg", "jpg", "gif", "bmp"}:
+        log.info("логотип %s в DOCX не поддерживается — пропуск", kind)
+        return
+    try:
+        import base64
+        from io import BytesIO
+
+        from docx.shared import Cm
+
+        doc.add_picture(BytesIO(base64.b64decode(payload)), width=Cm(4))
+    except Exception as exc:  # логотип не должен ломать КП
+        log.warning("логотип не добавлен в DOCX: %s", exc)
+
+
 def render_quote_docx(
     path: Path,
     *,
@@ -289,6 +315,8 @@ def render_quote_docx(
     normal = doc.styles["Normal"]
     normal.font.name = "Calibri"
     normal.font.size = Pt(10)
+
+    _doc_logo(doc, company)
 
     title = doc.add_paragraph()
     run = title.add_run(company["name"])

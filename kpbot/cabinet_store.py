@@ -222,6 +222,35 @@ class CabinetStore:
                 (*values.values(), company_id),
             )
 
+    def update_company(
+        self, company_id: str, *, name: str | None = None,
+        inn: str | None = None, kpp: str | None = None,
+    ) -> None:
+        """Правит реквизиты клиента.
+
+        Нужно, потому что реквизиты уходят в счёт и УПД: опечатка в ИНН,
+        допущенная при создании клиента, иначе остаётся в документах навсегда.
+        Пустое значение не переданного поля сохраняется как есть.
+        """
+        values: dict[str, object] = {}
+        if name is not None:
+            cleaned = name.strip()
+            if not cleaned:
+                raise ValueError("название компании не может быть пустым")
+            values["name"] = cleaned[:200]
+        if inn is not None:
+            values["inn"] = inn.strip()[:12]
+        if kpp is not None:
+            values["kpp"] = kpp.strip()[:9]
+        if not values:
+            return
+        assignments = ", ".join(f"{key} = ?" for key in values)
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                f"UPDATE cabinet_companies SET {assignments} WHERE id = ?",
+                (*values.values(), company_id),
+            )
+
     def set_company_status(self, company_id: str, status: str) -> None:
         if status not in ("active", "blocked"):
             raise ValueError("статус компании: active или blocked")

@@ -147,6 +147,54 @@ class CompanySettingsTest(unittest.TestCase):
         self.assertEqual(after.get("company_kp_intro"), "Цены действительны 7 дней")
         self.assertEqual(after.get("company_address"), "Москва")  # пришедшее поле обновилось
 
+    def test_logo_reaches_quote_html_and_docx(self) -> None:
+        """Логотип из настроек должен попадать и в HTML, и в DOCX.
+
+        В DOCX его раньше не было: клиент получал документ без бренда, хотя
+        поле в админке заполнено.
+        """
+        import base64
+        import zipfile
+
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        token = csrf(self.client)
+        response = self.client.post(
+            "/ui/settings",
+            data={"csrf_token": token, "name": "ООО «Лого»"},
+            files={"logo": ("logo.png", png, "image/png")},
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertTrue(
+            store.get_settings().get("company_logo", "").startswith("data:image/png;base64,")
+        )
+
+        rfq = pipeline.process_text("уголок 50х50 — 10 шт", sender="logo@b.ru", subject="Лого")
+        html = (settings.out_dir / f"{rfq.rfq_id}.html").read_text(encoding="utf-8")
+        self.assertIn("data:image/png;base64,", html)
+        with zipfile.ZipFile(settings.out_dir / f"{rfq.rfq_id}.docx") as archive:
+            media = [name for name in archive.namelist() if name.startswith("word/media/")]
+        self.assertTrue(media, "логотип не попал в DOCX")
+
+    def test_unsupported_logo_does_not_break_docx(self) -> None:
+        """SVG python-docx не понимает: КП обязано создаться и без логотипа."""
+        import base64
+        import zipfile
+
+        token = csrf(self.client)
+        self.client.post(
+            "/ui/settings",
+            data={"csrf_token": token, "name": "ООО «Вектор»"},
+            files={"logo": ("logo.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>", "image/svg+xml")},
+        )
+        rfq = pipeline.process_text("уголок 50х50 — 10 шт", sender="svg@b.ru", subject="Вектор")
+        docx = settings.out_dir / f"{rfq.rfq_id}.docx"
+        self.assertTrue(docx.exists())
+        with zipfile.ZipFile(docx) as archive:
+            media = [name for name in archive.namelist() if name.startswith("word/media/")]
+        self.assertFalse(media)
+
 
 if __name__ == "__main__":
     unittest.main()

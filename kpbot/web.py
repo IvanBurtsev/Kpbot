@@ -1504,6 +1504,46 @@ async def ui_admin_client_create(request: Request):
     return await render_admin(request, tab="clients", flash=message[:300])
 
 
+@app.post("/ui/admin/clients/{company_id}/requisites")
+async def ui_admin_client_requisites(request: Request, company_id: str):
+    """Исправление реквизитов клиента: они уходят в счёт и УПД.
+
+    Без этого опечатка в ИНН, допущенная при создании клиента, оставалась в
+    документах навсегда — поменять её было нечем.
+    """
+    denied = admin_only(request)
+    if denied is not None:
+        return denied
+    form = await verified_form(request)
+    cabinet = CabinetStore(current_supplier_db(settings.db_path))
+    company = cabinet.company(company_id)
+    if company is None:
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('компания не найдена')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    try:
+        cabinet.update_company(
+            company_id,
+            name=str(form.get("name", "")),
+            inn=str(form.get("inn", "")),
+            kpp=str(form.get("kpp", "")),
+        )
+    except ValueError as exc:
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote(str(exc))}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    store.log_event(
+        "client_requisites", actor_of(request),
+        f"{company['name']} → {form.get('name', '')} / ИНН {form.get('inn', '') or '—'}",
+    )
+    return RedirectResponse(
+        f"/ui/admin?tab=clients&flash={quote('реквизиты клиента обновлены')}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
 @app.post("/ui/admin/clients/{company_id}/status")
 async def ui_admin_client_status(request: Request, company_id: str):
     denied = admin_only(request)

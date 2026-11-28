@@ -209,6 +209,16 @@
               <input type="hidden" name="status" value="{{ 'blocked' if c.status == 'active' else 'active' }}">
               <button type="submit" class="mini">{{ "Заблокировать компанию" if c.status == "active" else "Разблокировать компанию" }}</button>
             </form>
+            <details class="cell-details">
+              <summary class="small">Изменить реквизиты</summary>
+              <form method="post" action="/ui/admin/clients/{{ c.id }}/requisites" class="line-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="text" name="name" value="{{ c.name }}" placeholder="название" required maxlength="200">
+                <input type="text" name="inn" value="{{ c.inn }}" placeholder="ИНН" maxlength="12">
+                <input type="text" name="kpp" value="{{ c.kpp }}" placeholder="КПП" maxlength="9">
+                <button type="submit" class="mini">Сохранить</button>
+              </form>
+            </details>
             <form method="post" action="/ui/admin/clients/{{ c.id }}/users" class="line-form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="email" name="email" placeholder="e-mail" required>

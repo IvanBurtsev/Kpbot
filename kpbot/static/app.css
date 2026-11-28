@@ -909,6 +909,23 @@ tr.needs-attention td {
   max-width: 100%;
 }
 
+/* Раскрывающийся блок в ячейке таблицы (правка реквизитов клиента):
+   нативный <details> — без скриптов, работает и без JS. */
+.cell-details summary {
+  cursor: pointer;
+  color: var(--accent);
+  list-style: none;
+  padding: 2px 0;
+}
+
+.cell-details summary::-webkit-details-marker { display: none; }
+
+.cell-details summary::before { content: "▸ "; }
+
+.cell-details[open] summary::before { content: "▾ "; }
+
+.cell-details .line-form { margin-top: 6px; }
+
 .cards-table td.num,
 .cards-table th.num {
   text-align: right;
