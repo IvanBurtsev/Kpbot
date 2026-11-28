@@ -29,6 +29,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from . import __version__
@@ -285,6 +286,60 @@ def safe_int(value: object, default: int, low: int, high: int) -> int:
     return max(low, min(number, high))
 
 
+# Статусы, по которым можно фильтровать очередь. Значение из адреса сравнивается
+# с белым списком: иначе опечатка в ссылке молча давала пустой список, и человек
+# не понимал, что фильтр не существует.
+RFQ_STATUS_VALUES = frozenset(status.value for status in RfqStatus)
+
+
+def normalize_status_filter(value: object) -> tuple[str, str]:
+    """Фильтр статуса из адреса → (значение, ошибка для человека)."""
+    status = str(value or "").strip()[:30]
+    if not status:
+        return "", ""
+    if status == "issues" or status in RFQ_STATUS_VALUES:
+        return status, ""
+    return "", f"неизвестный фильтр «{status}» — показаны все заявки"
+
+
+def rfq_scope(request: Request) -> str | None:
+    """Чьи заявки видит этот запрос: None — все (админ или общий вход)."""
+    user = current_user(request)
+    return None if (user is None or user.is_admin) else user.id
+
+
+def upload_limit_mb() -> str:
+    """Лимит файла для подписи в форме: он настраивается, «2 МБ» — не константа."""
+    value = settings.max_upload_bytes / (1024 * 1024)
+    return f"{value:g}".replace(".", ",")
+
+
+def inbox_error_page(
+    request: Request, *, code: int, error: str = "", flash: str = ""
+) -> HTMLResponse:
+    """Страница «Заявки» с ошибкой — в том же объёме прав, что и обычная.
+
+    Раньше обработчики ошибок (плохой файл, ненайденная заявка) рисовали
+    `store.list_rfqs(100)` без фильтра по исполнителю: менеджер видел в списке
+    темы и отправителей чужих заявок. Здесь та же выборка, что и на главной.
+    """
+    user = current_user(request)
+    scope = rfq_scope(request)
+    return page(
+        "inbox.html",
+        request,
+        code=code,
+        active_page="inbox",
+        rfqs=_with_sender_names(store.list_rfqs(100, assignee=scope)),
+        users=store.users() if (user and user.is_admin) else [],
+        report=store.report(30, assignee=scope),
+        error=error,
+        flash=flash,
+        page_number=1,
+        has_next=False,
+    )
+
+
 def rate_key(request: Request) -> str:
     """Лимит считаем по пользователю, иначе несколько менеджеров за одним IP делят квоту."""
     user = current_user(request)
@@ -485,6 +540,7 @@ def page(name: str, request: Request, *, code: int = 200, **context: object) -> 
         smtp_ready=bool(mailer.enabled and mailer.host),
         prices_include_vat=settings.prices_include_vat,
         shared_login_allowed=settings.shared_login_allowed,
+        upload_limit_mb=upload_limit_mb(),
         **context,
     )
     return HTMLResponse(body, status_code=code)
@@ -492,6 +548,38 @@ def page(name: str, request: Request, *, code: int = 200, **context: object) -> 
 
 def login_redirect(request: Request) -> RedirectResponse:
     return RedirectResponse("/ui/login", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.exception_handler(HTTPException)
+@app.exception_handler(StarletteHTTPException)
+async def ui_http_error(request: Request, exc: StarletteHTTPException):
+    """Ошибка маршрута в интерфейсе — страницей, в API — JSON.
+
+    Раньше неверный адрес заявки (`/ui/rfq/abc`) отдавал браузеру голый JSON
+    `{"detail": "заявка не найдена"}`: человек видел техническую строку без
+    навигации и не понимал, что делать. Теперь для GET-страниц интерфейса
+    показывается обычная страница «Заявки» с тем же сообщением.
+
+    Обработчик регистрируется на starlette-исключение: именно его бросает
+    маршрутизатор на неизвестный адрес и неверный метод, а fastapi.HTTPException —
+    его подкласс, поэтому покрыты оба случая.
+    """
+    if request.method == "GET" and request.url.path.startswith("/ui"):
+        detail = exc.detail if isinstance(exc.detail, str) else "страница недоступна"
+        if detail in {"Not Found", "Method Not Allowed"}:
+            detail = (
+                "страница не найдена"
+                if exc.status_code == 404
+                else "этот адрес не поддерживает такой метод запроса"
+            )
+        if exc.status_code == 401 or not is_authenticated(request):
+            # Без входа нельзя показывать очередь: страница ошибки не должна
+            # подменять собой авторизацию. Только форма входа с тем же кодом.
+            return page("login.html", request, code=exc.status_code, error=detail)
+        return inbox_error_page(request, code=exc.status_code, error=detail)
+    return JSONResponse(
+        {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers
+    )
 
 
 @app.exception_handler(Exception)
@@ -534,6 +622,11 @@ async def unhandled_error(request: Request, exc: Exception) -> HTMLResponse:
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer",
+            # Страница ошибки проходит мимо обычной обвязки — политику ставим явно.
+            "Content-Security-Policy": (
+                "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+                "frame-ancestors 'none'"
+            ),
         },
     )
 
@@ -569,14 +662,19 @@ def ui_inbox(request: Request, flash: str = ""):
     if not is_authenticated(request):
         return login_redirect(request)
     user = current_user(request)
+    # Менеджер видит свои и свободные заявки — и сводка должна считаться по тем
+    # же заявкам, иначе «Заявок за 30 дней» на главной не сходится со списком.
+    scope = rfq_scope(request)
     query = (request.query_params.get("q") or "").strip()[:100]
-    status_filter = (request.query_params.get("status") or "").strip()[:30]
+    status_filter, status_error = normalize_status_filter(
+        request.query_params.get("status")
+    )
     page_number = safe_int(request.query_params.get("page"), 1, 1, 1000)
     per_page = 50
     # +1 строка, чтобы знать, есть ли следующая страница, не считая COUNT(*)
     rows = store.list_rfqs(
         per_page + 1,
-        assignee=None if (user is None or user.is_admin) else user.id,
+        assignee=scope,
         query=query or None,
         status=status_filter or None,
         offset=(page_number - 1) * per_page,
@@ -589,8 +687,9 @@ def ui_inbox(request: Request, flash: str = ""):
         active_page="inbox",
         rfqs=rfqs,
         users=store.users() if (user and user.is_admin) else [],
-        report=store.report(30),
+        report=store.report(30, assignee=scope),
         flash=flash[:200],
+        error=status_error,
         q=query,
         status_filter=status_filter,
         page_number=page_number,
@@ -701,22 +800,24 @@ async def ui_upload(request: Request, file: UploadFile):
 
     filename = (file.filename or "").lower()
     if not filename.endswith((".eml", ".txt")):
-        return page("inbox.html", request, code=400, rfqs=store.list_rfqs(100),
-                    error="поддерживаются только .eml и .txt")
+        return inbox_error_page(
+            request, code=400, error="поддерживаются только .eml и .txt"
+        )
 
     raw = await file.read(settings.max_upload_bytes + 1)
     if len(raw) > settings.max_upload_bytes:
-        return page("inbox.html", request, code=413, rfqs=store.list_rfqs(100),
-                    error=_file_too_big())
+        return inbox_error_page(request, code=413, error=_file_too_big())
     try:
         result = await run_in_threadpool(
             pipeline.process_eml_bytes, raw, actor=actor_of(request)
         )
     except NotAnRfq:
-        return page("inbox.html", request, code=422, rfqs=store.list_rfqs(100),
-                    error="в письме не найдено ни одной позиции с количеством — это не заявка")
+        return inbox_error_page(
+            request, code=422,
+            error="в письме не найдено ни одной позиции с количеством — это не заявка",
+        )
     except ValueError as exc:
-        return page("inbox.html", request, code=400, rfqs=store.list_rfqs(100), error=str(exc))
+        return inbox_error_page(request, code=400, error=str(exc))
 
     target = f"/ui/rfq/{result.rfq_id}"
     flash = "письмо уже было обработано" if result.duplicate else "письмо разобрано"
@@ -807,16 +908,15 @@ def ui_stats(request: Request, days: str = "30"):
     if not is_authenticated(request):
         return login_redirect(request)
     user = current_user(request)
-    rfqs = _with_sender_names(
-        store.list_rfqs(100, assignee=None if (user is None or user.is_admin) else user.id)
-    )
+    scope = rfq_scope(request)
+    rfqs = _with_sender_names(store.list_rfqs(100, assignee=scope))
     return page(
         "inbox.html",
         request,
         active_page="inbox",
         rfqs=rfqs,
         users=store.users() if (user and user.is_admin) else [],
-        report=store.report(safe_int(days, 30, 1, 365)),
+        report=store.report(safe_int(days, 30, 1, 365), assignee=scope),
     )
 
 
@@ -946,8 +1046,12 @@ async def ui_prices_upload(request: Request):
     temp_path = _upload_temp(suffix, "price")
     temp_path.write_bytes(raw)
     try:
-        items = load_price_items(
-            temp_path, prices_include_vat=pipeline.calc().prices_include_vat
+        # Разбор XLSX на 10 000 строк — секунды. В общем потоке событий он
+        # останавливал бы весь интерфейс, включая очередь на главной.
+        items = await run_in_threadpool(
+            load_price_items,
+            temp_path,
+            prices_include_vat=pipeline.calc().prices_include_vat,
         )
     except ValidationError as exc:
         temp_path.unlink(missing_ok=True)
@@ -1067,8 +1171,12 @@ async def ui_setup_price(request: Request):
     temp_path = _upload_temp(suffix, "price")
     temp_path.write_bytes(raw)
     try:
-        items = load_price_items(
-            temp_path, prices_include_vat=pipeline.calc().prices_include_vat
+        # Разбор файла — тяжёлая синхронная работа; в общем потоке событий она
+        # блокировала бы интерфейс на всё время чтения прайса.
+        items = await run_in_threadpool(
+            load_price_items,
+            temp_path,
+            prices_include_vat=pipeline.calc().prices_include_vat,
         )
     except ValidationError as exc:
         temp_path.unlink(missing_ok=True)
@@ -1097,7 +1205,9 @@ async def ui_setup_mail(request: Request):
     from .mailer import MailError, check_connection
 
     try:
-        message = check_connection(settings)
+        # Подключение к SMTP — сетевой вызов с таймаутом: в общем потоке событий
+        # он задерживал бы все запросы, включая главную страницу.
+        message = await run_in_threadpool(check_connection, settings)
     except MailError as exc:
         return RedirectResponse(
             f"/ui/setup?flash={quote('почта: ' + str(exc)[:160])}", status_code=status.HTTP_303_SEE_OTHER
@@ -1768,13 +1878,17 @@ async def ui_prices_search(request: Request, q: str = "", limit: int = 20):
     if len(query) < 2:
         return JSONResponse([])
     size = safe_int(limit, 20, 1, 50)
-    index = pipeline.price_index()
-    return JSONResponse(
-        [
+
+    def search() -> list[dict]:
+        # Сборка индекса на 10 000 позиций — около секунды; в общем потоке
+        # событий она подвешивала бы всю очередь, пока менеджер печатает.
+        index = pipeline.price_index()
+        return [
             {"sku": item.sku, "name": item.name, "unit": item.unit, "price": str(item.price)}
             for item, _score in index.top(query, size)
         ]
-    )
+
+    return JSONResponse(await run_in_threadpool(search))
 
 
 @app.post("/ui/prices/stock")
@@ -1808,10 +1922,18 @@ async def ui_prices_stock(request: Request):
     temp_path = _upload_temp(suffix, "stock")
     temp_path.write_bytes(raw)
     try:
-        items = load_stock_items(temp_path)
+        items = await run_in_threadpool(load_stock_items, temp_path)
     except ValidationError as exc:
         temp_path.unlink(missing_ok=True)
         return RedirectResponse(f"/ui/prices?flash={quote(str(exc))}", status_code=status.HTTP_303_SEE_OTHER)
+    except Exception as exc:  # noqa: BLE001 - файл клиента может быть любым
+        # Битый файл — не повод оставлять его копию в data/ навсегда.
+        temp_path.unlink(missing_ok=True)
+        log.warning("остатки не разобраны: %s", exc)
+        return RedirectResponse(
+            f"/ui/prices?flash={quote('файл не разобран: ' + str(exc)[:120])}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
 
     count = store.replace_stock(items)
     temp_path.unlink(missing_ok=True)
@@ -1895,16 +2017,14 @@ def ui_rfq(request: Request, rfq_id: str, flash: str = ""):
         return login_redirect(request)
     ensure_rfq_id(rfq_id)
     user = current_user(request)
-    is_admin_request = bool(user and user.is_admin)
+    admin_view = bool(user and user.is_admin)
     rfq = store.get_rfq(rfq_id)
     if rfq is None:
-        return page("inbox.html", request, code=404, rfqs=store.list_rfqs(100), error="заявка не найдена")
-    if not is_admin_request and user is not None and rfq.get("assignee") not in (None, "", user.id):
-        return page(
-            "inbox.html",
+        return inbox_error_page(request, code=404, error="заявка не найдена")
+    if not admin_view and user is not None and rfq.get("assignee") not in (None, "", user.id):
+        return inbox_error_page(
             request,
             code=403,
-            rfqs=store.list_rfqs(100, assignee=user.id),
             error="заявка закреплена за другим менеджером",
         )
     quote = store.get_quote(rfq_id)
@@ -1962,7 +2082,7 @@ def ui_rfq(request: Request, rfq_id: str, flash: str = ""):
         sends=store.sent_history(rfq_id),
         stock=stock_for_lines(rfq["lines"], store.stock_map(), store.price_items()),
         assignee=store.user_by_id(rfq["assignee"]) if rfq.get("assignee") else None,
-        users=store.users() if is_admin_request else [],
+        users=store.users() if admin_view else [],
         decisions=store.decisions(rfq_id),
         flash=flash[:200],
     )

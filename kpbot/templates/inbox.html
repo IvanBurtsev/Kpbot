@@ -21,16 +21,16 @@
     </div>
     <div class="stat">
       <div class="label">Сумма предложений</div>
-      <div class="value">{{ "%.0f"|format(report.total_sum) }} <small>₽</small></div>
+      <div class="value">{{ report.total_sum|rub }} <small>₽</small></div>
     </div>
     <div class="stat">
       <div class="label">Разобрано без человека</div>
-      <div class="value">{{ report.auto_share }}<small>%</small></div>
+      <div class="value">{{ report.auto_share|num_ru }}<small>%</small></div>
     </div>
     <div class="stat">
       <div class="label">Разбор письма</div>
       <div class="value">
-        {% if report.median_seconds is not none %}{{ "%.1f"|format(report.median_seconds) }}<small> с</small>{% else %}—{% endif %}
+        {% if report.median_seconds is not none %}{{ report.median_seconds|num_ru }}<small> с</small>{% else %}—{% endif %}
       </div>
     </div>
   </div>
@@ -46,7 +46,7 @@
       <input type="file" name="file" accept=".eml,.txt" required>
       <span class="dz-icon" aria-hidden="true">⇪</span>
       <span class="dz-text"><b>Перетащите письмо сюда</b> или выберите файл
-        <span class="muted small">.eml или .txt, до 2 МБ</span></span>
+        <span class="muted small">.eml или .txt, до {{ upload_limit_mb|default(2) }} МБ</span></span>
     </label>
     <button class="primary" type="submit">Разобрать письмо</button>
   </form>
@@ -88,7 +88,10 @@
         <td data-label="Тема"><a href="/ui/rfq/{{ r.id }}">{{ r.subject }}</a></td>
         <td data-label="Исполнитель" class="small">
           {% set owner = users|selectattr("id", "equalto", r.assignee)|list %}
-          {% if owner %}{{ owner[0].title }}{% elif r.assignee %}<span class="muted">закреплена</span>{% else %}<span class="muted">свободна</span>{% endif %}
+          {% if owner %}{{ owner[0].title }}
+          {% elif r.assignee and current_user and r.assignee == current_user.id %}<b>вы</b>
+          {% elif r.assignee %}<span class="muted">закреплена</span>
+          {% else %}<span class="muted">свободна</span>{% endif %}
         </td>
         <td data-label="Строк" class="num">{{ r.line_count }}</td>
         <td data-label="Проверить" class="num">
@@ -96,7 +99,7 @@
           <span class="warn" title="похоже, но не точно: {{ r.line_ambiguous or 0 }} · не найдено: {{ r.line_no_match or 0 }} · без количества: {{ r.line_invalid or 0 }}. Это строки письма, которые не вошли в расчёт, а не остатки.">{{ r.line_issues }}</span>
           {% else %}<span class="muted">0</span>{% endif %}
         </td>
-        <td data-label="Итого, ₽" class="num">{{ r.total or "—" }}</td>
+        <td data-label="Итого, ₽" class="num">{{ (r.total|rub) if r.total else "—" }}</td>
         <td data-label="Статус">
           <span class="badge s-{{ r.status }}" title="нужна проверка → КП готово → одобрена → КП отправлено; отказ — если клиент отказался">{{ labels.get(r.status, r.status) }}</span>
         </td>
@@ -120,7 +123,11 @@
   </p>
   {% endif %}
   {% else %}
-  {% if q or status_filter %}
+  {% if page_number > 1 %}
+  {# За страницей может не быть строк: это не «пустая база», а конец списка. #}
+  <p class="empty">На странице {{ page_number }} заявок нет.
+    <a href="/ui?{{ {'q': q, 'status': status_filter, 'page': 1}|urlencode }}">← на первую</a></p>
+  {% elif q or status_filter %}
   <p class="empty">По фильтру ничего не найдено. <a href="/ui">Сбросить</a>.</p>
   {% else %}
   <p class="empty">Пока пусто. Загрузите письмо кнопкой выше — или запустите демо-стенд:

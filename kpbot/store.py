@@ -55,7 +55,11 @@ CREATE TABLE IF NOT EXISTS rfqs(
     received_at TEXT NOT NULL,
     status      TEXT NOT NULL,
     raw_text    TEXT NOT NULL,
-    created_at  TEXT NOT NULL
+    created_at  TEXT NOT NULL,
+    -- Поиск по теме и отправителю без учёта регистра. SQLite LIKE понимает
+    -- регистр только для латиницы, поэтому нормализованную строку готовит Python
+    -- (casefold), а запрос сравнивает её: иначе «заявка» не находила «Заявку».
+    search_text TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_rfqs_message ON rfqs(message_id);
 
@@ -196,6 +200,22 @@ def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def search_text(subject: object, sender: object) -> str:
+    """Нормализованный текст для поиска: тема и отправитель, без регистра.
+
+    Нужен потому, что SQLite `LIKE` не знает регистра кириллицы: «заявка»
+    не совпадала с «Заявка», и поиск по русским темам работал только при
+    точном совпадении регистра. `casefold` в Python, в отличие от SQL `lower`,
+    обрабатывает Unicode.
+    """
+    return f"{subject or ''} {sender or ''}".casefold()
+
+
+def escape_like(value: str) -> str:
+    """Экранирует шаблонные символы LIKE: «%» и «_» — часть запроса, а не маска."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 # Сколько подтверждений нужно паре «формулировка → артикул», чтобы разбор начал
 # ей доверять. Правило одно на всех: им пользуются и разбор письма (learned_sku),
 # и вкладка «Обучение» в админке, иначе интерфейс показывает одно, а код делает другое.
@@ -295,7 +315,33 @@ class Store:
                     conn.execute("ALTER TABLE users ADD COLUMN password_changed_at TEXT")
                 except sqlite3.OperationalError:
                     pass
+                # поиск без учёта регистра: колонка появилась позже, у старых баз
+                # её нет, а без заполнения поиск не найдёт ни одной старой заявки
+                try:
+                    conn.execute(
+                        "ALTER TABLE rfqs ADD COLUMN search_text TEXT NOT NULL DEFAULT ''"
+                    )
+                except sqlite3.OperationalError:
+                    pass
+                self._backfill_search_text(conn)
             _INITIALIZED.add(key)
+
+    @staticmethod
+    def _backfill_search_text(conn: sqlite3.Connection) -> None:
+        """Заполняет search_text у заявок, созданных до появления колонки.
+
+        Однократно на базу: после заполнения условие `= ''` не находит строк.
+        Нормализацию делает Python — SQL lower() кириллицу не переводит.
+        """
+        rows = conn.execute(
+            "SELECT id, subject, sender FROM rfqs WHERE search_text = ''"
+        ).fetchall()
+        if not rows:
+            return
+        conn.executemany(
+            "UPDATE rfqs SET search_text = ? WHERE id = ?",
+            [(search_text(row["subject"], row["sender"]), row["id"]) for row in rows],
+        )
 
     # ---------- прайс ----------
 
@@ -320,6 +366,10 @@ class Store:
                 " ON CONFLICT(k) DO UPDATE SET v=excluded.v",
                 (now,),
             )
+        # Прайс заменён: предупреждения о старых ставках относились к прошлым
+        # артикулам. Без очистки набор рос бы вместе с числом уникальных SKU
+        # за всю историю загрузок — медленная утечка памяти в долгом процессе.
+        _legacy_rate_warned.clear()
         return len(items)
 
     def price_items(self) -> list[PriceItem]:
@@ -386,9 +436,13 @@ class Store:
         created = utcnow()
         with closing(self._connect()) as conn, conn:
             conn.execute(
-                "INSERT INTO rfqs(id, message_id, sender, subject, received_at, status, raw_text, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (rfq_id, message_id, sender, subject, received_at, status, raw_text, created),
+                "INSERT INTO rfqs(id, message_id, sender, subject, received_at, status,"
+                " raw_text, created_at, search_text)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    rfq_id, message_id, sender, subject, received_at, status,
+                    raw_text, created, search_text(subject, sender),
+                ),
             )
             self._insert_lines(conn, rfq_id, lines)
         return rfq_id
@@ -482,9 +536,12 @@ class Store:
             clauses.append("r.status = ?")
             params.append(status)
         if query:
-            like = f"%{query.strip()[:100]}%"
-            clauses.append("(r.subject LIKE ? OR r.sender LIKE ?)")
-            params.extend([like, like])
+            # Поиск по нормализованной строке (Python casefold), а не по исходной:
+            # SQLite LIKE не различает регистр кириллицы. Шаблонные символы
+            # экранируются, иначе запрос «100%» находил бы всё подряд.
+            like = f"%{escape_like(query.strip()[:100].casefold())}%"
+            clauses.append("r.search_text LIKE ? ESCAPE '\\'")
+            params.append(like)
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
         with closing(self._connect()) as conn:
             rows = conn.execute(
@@ -499,7 +556,7 @@ class Store:
                        (SELECT q.total FROM quotes q WHERE q.rfq_id = r.id ORDER BY q.rowid DESC LIMIT 1) AS total
                 FROM rfqs r
                 {where}
-                ORDER BY r.created_at DESC
+                ORDER BY r.created_at DESC, r.id DESC
                 LIMIT ? OFFSET ?
                 """,
                 (*params, limit, offset),
@@ -714,12 +771,29 @@ class Store:
             "balance_rub": (round(float(balance["balance_rub"]), 2) if balance else None),
         }
 
-    def report(self, days: int = 30) -> dict:
-        """Сводка для разговора с клиентом: сколько, на какую сумму, за какое время."""
+    def report(
+        self, days: int = 30, *, assignee: str | None = None, include_unassigned: bool = True
+    ) -> dict:
+        """Сводка для разговора с клиентом: сколько, на какую сумму, за какое время.
+
+        assignee ограничивает сводку заявками менеджера — теми же, что он видит
+        в очереди (свои и свободные). Раньше главная показывала менеджеру суммы
+        и число заявок всей компании: цифры не совпадали с его списком, а суммы
+        чужих сделок были видны без права на них.
+        """
         since = (datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))).isoformat()
+        scope = ""
+        scope_params: list[object] = []
+        if assignee:
+            if include_unassigned:
+                scope = " AND (r.assignee = ? OR r.assignee IS NULL)"
+            else:
+                scope = " AND r.assignee = ?"
+            scope_params.append(assignee)
+        scope_sql = (since, *scope_params)
         with closing(self._connect()) as conn:
             head = conn.execute(
-                """
+                f"""
                 SELECT COUNT(DISTINCT r.id) AS rfqs,
                        COUNT(q.id) AS quotes,
                        COALESCE(SUM(CAST(q.total AS REAL)), 0) AS total_sum
@@ -727,27 +801,31 @@ class Store:
                 LEFT JOIN quotes q ON q.id = (
                     SELECT id FROM quotes WHERE rfq_id = r.id ORDER BY rowid DESC LIMIT 1
                 )
-                WHERE r.created_at >= ?
+                WHERE r.created_at >= ?{scope}
                 """,
-                (since,),
+                scope_sql,
             ).fetchone()
             lines = conn.execute(
-                """
+                f"""
                 SELECT COUNT(*) AS lines,
                        SUM(CASE WHEN l.status = 'ok' THEN 1 ELSE 0 END) AS auto_lines
                 FROM rfq_lines l JOIN rfqs r ON r.id = l.rfq_id
-                WHERE r.created_at >= ?
+                WHERE r.created_at >= ?{scope}
                 """,
-                (since,),
+                scope_sql,
             ).fetchone()
             cost = conn.execute(
-                "SELECT COALESCE(SUM(CAST(cost_rub AS REAL)), 0) AS cost FROM llm_usage WHERE created_at >= ?",
-                (since,),
+                "SELECT COALESCE(SUM(CAST(u.cost_rub AS REAL)), 0) AS cost"
+                " FROM llm_usage u JOIN rfqs r ON r.id = u.rfq_id"
+                f" WHERE u.created_at >= ?{scope}",
+                scope_sql,
             ).fetchone()
             statuses = conn.execute(
-                "SELECT status, COUNT(*) AS n FROM rfqs WHERE created_at >= ? GROUP BY status", (since,)
+                f"SELECT r.status AS status, COUNT(*) AS n FROM rfqs r"
+                f" WHERE r.created_at >= ?{scope} GROUP BY r.status",
+                scope_sql,
             ).fetchall()
-        timing = self.timing_stats()
+        timing = self.timing_stats(assignee=assignee, include_unassigned=include_unassigned)
         total_lines = int(lines["lines"] or 0)
         auto_lines = int(lines["auto_lines"] or 0)
         return {
@@ -1178,21 +1256,36 @@ class Store:
             "wait_seconds": wait,
         }
 
-    def timing_stats(self) -> dict:
+    def timing_stats(
+        self, *, assignee: str | None = None, include_unassigned: bool = True
+    ) -> dict:
         """Метрика «письмо → первый расчёт», по одной строке на заявку.
 
         Раньше JOIN со всеми версиями КП считал каждую правку отдельной заявкой:
         у заявки с тремя пересчётами count был 3, медиана и максимум — по
         последней версии, а не по первой. Теперь берётся первый снимок КП —
         именно он отвечает на вопрос «за сколько сервис подготовил КП».
+
+        assignee ограничивает выборку так же, как очередь менеджера: иначе
+        медиана на главной считалась по чужим заявкам.
         """
+        scope = ""
+        params: list[object] = []
+        if assignee:
+            scope = (
+                " AND (r.assignee = ? OR r.assignee IS NULL)"
+                if include_unassigned
+                else " AND r.assignee = ?"
+            )
+            params.append(assignee)
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT r.created_at AS received, r.received_at AS mail_date,"
                 " q.created_at AS quoted, q.duration_ms AS duration_ms"
                 " FROM rfqs r JOIN quotes q ON q.id = ("
                 "   SELECT id FROM quotes WHERE rfq_id = r.id ORDER BY rowid LIMIT 1"
-                " )"
+                f" ) WHERE 1 = 1{scope}",
+                params,
             ).fetchall()
         durations: list[float] = []
         waits: list[float] = []

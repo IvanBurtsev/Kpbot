@@ -24,7 +24,7 @@ def _money(value: object) -> str:
 def build_pilot_report(
     store, *, days: int = 30, company: str = "", period_note: str = "", assignee: str | None = None
 ) -> str:
-    data = store.report(days)
+    data = store.report(days, assignee=assignee)
     unmatched = store.unmatched_report(days, assignee=assignee)
 
     quotes = int(data.get("quotes") or 0)
