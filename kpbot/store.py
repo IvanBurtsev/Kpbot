@@ -196,6 +196,21 @@ def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Сколько подтверждений нужно паре «формулировка → артикул», чтобы разбор начал
+# ей доверять. Правило одно на всех: им пользуются и разбор письма (learned_sku),
+# и вкладка «Обучение» в админке, иначе интерфейс показывает одно, а код делает другое.
+LEARNED_MIN_HITS = 2
+
+
+def pair_is_active(hits: object, misses: object) -> bool:
+    """Пара работает: подтверждений не меньше двух и они перевешивают правки."""
+    try:
+        confirmed, corrections = int(hits), int(misses)
+    except (TypeError, ValueError):
+        return False
+    return confirmed >= LEARNED_MIN_HITS and confirmed >= corrections + LEARNED_MIN_HITS
+
+
 # Схема на файл применяется один раз за жизнь процесса: иначе каждый Store()
 # (а их на страницу десятки) гоняет весь DDL и четыре ALTER.
 _INIT_LOCK = threading.Lock()
@@ -961,10 +976,11 @@ class Store:
         """Пара считается выученной, если подтверждений минимум два и они перевешивают правки."""
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT sku FROM learned WHERE key = ? AND hits >= 2 AND hits >= misses + 2",
-                (key,),
+                "SELECT sku, hits, misses FROM learned WHERE key = ?", (key,)
             ).fetchone()
-        return row["sku"] if row else None
+        if row is None or not pair_is_active(row["hits"], row["misses"]):
+            return None
+        return row["sku"]
 
     def learned_pairs(self, limit: int = 200) -> list[dict]:
         limit = max(1, min(int(limit), 500))
@@ -974,7 +990,19 @@ class Store:
                 " ORDER BY hits - misses DESC, updated_at DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-        return [dict(row) for row in rows]
+        items = [dict(row) for row in rows]
+        # Админке нужно видеть, какие пары реально работают: иначе «Обучение»
+        # показывает строки, которые разбор уже игнорирует, и человек не понимает,
+        # почему формулировка не подхватывается.
+        for item in items:
+            item["active"] = pair_is_active(item["hits"], item["misses"])
+        return items
+
+    def learned_active_count(self) -> int:
+        """Сколько пар действительно влияет на разбор (то же правило, что в learned_sku)."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT hits, misses FROM learned").fetchall()
+        return sum(1 for row in rows if pair_is_active(row["hits"], row["misses"]))
 
     def learned_count(self) -> int:
         with closing(self._connect()) as conn:

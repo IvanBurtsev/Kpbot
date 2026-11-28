@@ -231,6 +231,23 @@ class CabinetStore:
                 (status, _utcnow(), company_id),
             )
 
+    def delete_company(self, company_id: str) -> None:
+        """Удаляет компанию вместе с её пользователями.
+
+        Нужно только для отката неудачного создания: админка создаёт компанию и
+        первого пользователя двумя записями, и если вторая падает, компания без
+        единого входа остаётся в списке. Компанию с заказами не трогаем — это уже
+        история, её удаляют осознанно, а не как побочный эффект ошибки.
+        """
+        with closing(self._connect()) as conn, conn:
+            orders = conn.execute(
+                "SELECT COUNT(*) AS c FROM cabinet_orders WHERE company_id = ?", (company_id,)
+            ).fetchone()["c"]
+            if orders:
+                raise ValueError("у компании есть заказы — удаление отменено")
+            conn.execute("DELETE FROM cabinet_users WHERE company_id = ?", (company_id,))
+            conn.execute("DELETE FROM cabinet_companies WHERE id = ?", (company_id,))
+
     # ---------- пользователи ЛК ----------
 
     def create_user(

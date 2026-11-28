@@ -132,6 +132,12 @@ code, pre, .letter {
   font-weight: 650;
 }
 
+/* Заголовок раздела отделяем от предыдущего блока: в админке «Что сделано»
+   прилипало к таблице «Что включено», потому что верхнего отступа не было. */
+.card > h2:not(:first-child) {
+  margin-top: 24px;
+}
+
 .card > h3 {
   font-size: 15px;
   line-height: 1.4;
@@ -874,6 +880,35 @@ tr.needs-attention td {
   border-bottom: none;
 }
 
+/* Последняя строка без линии: правило выше убирало её только у td, и в
+   «Состоянии» подпись оставалась подчёркнутой, а значение — нет. */
+.cards-table tbody tr:last-child th {
+  border-bottom: none;
+}
+
+/* Ячейка «Действия» в админке: кнопка и форма добавления идут друг под
+   другом. В общем .form-actions они стоят в одну строку, и длинная форма
+   добавления пользователя распирала ячейку — поле пароля обрезалось. */
+.cell-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.cell-actions .line-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+}
+
+.cell-actions .line-form input,
+.cell-actions .line-form select {
+  max-width: 100%;
+}
+
 .cards-table td.num,
 .cards-table th.num {
   text-align: right;
@@ -1175,6 +1210,17 @@ tr.needs-attention td {
     font-size: 13px;
   }
 
+  /* Исключение: в админке та же разметка (.line-form в таблице) используется
+     для формы добавления клиента. Узкие 78px — для sku/qty в карточке заявки,
+     а поле пароля обрезалось до «пароль (г…». */
+  .cell-actions .line-form input[type=text],
+  .cell-actions .line-form input[type=email],
+  .cell-actions .line-form input[type=password] {
+    width: auto;
+    min-width: 128px;
+    max-width: 100%;
+  }
+
   .cards-table .form-actions {
     display: flex;
     gap: 8px;
@@ -1275,7 +1321,6 @@ code { overflow-wrap: anywhere; }
 
   /* В «Состоянии» подписи колонок уже выводятся через data-label */
   .state-table th { display: none; }
-  .state-table td { grid-template-columns: 110px 1fr; }
 
   .tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 8px; }
   .tabs a { white-space: nowrap; }

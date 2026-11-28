@@ -32,8 +32,13 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from pydantic import BaseModel, Field, field_validator
 
 from . import __version__
-from .cabinet import order_transition_error, router as cabinet_router
-from .cabinet_store import ORDER_STATUS_LABELS, ORDER_STATUSES, CabinetStore
+from .cabinet import ORDER_TRANSITIONS, order_transition_error, router as cabinet_router
+from .cabinet_store import (
+    CLIENT_ROLES,
+    ORDER_STATUS_LABELS,
+    ORDER_STATUSES,
+    CabinetStore,
+)
 from .config import LEGAL_VAT_RATES, settings
 from .domain import LineStatus, RfqLine, RfqStatus, ValidationError, quantity
 from .export import build_rfq_xlsx, check_1c_sheet
@@ -65,7 +70,7 @@ from .security import (
     verify_csrf,
     verify_session,
 )
-from .users import ROLE_ADMIN, User, normalize_email
+from .users import ROLE_ADMIN, User, check_role, normalize_email
 from .store import Store
 from .tenancy import get_registry
 from .tenant_ctx import CLIENT_TENANT_COOKIE, client_db, current_supplier_db, supplier_db
@@ -463,6 +468,10 @@ def page(name: str, request: Request, *, code: int = 200, **context: object) -> 
         authenticated=is_authenticated(request),
         current_user=user,
         is_admin=bool(user and user.is_admin),
+        # Пункт меню «Админка» должен совпадать с тем, что пускает сервер:
+        # при входе общим паролем (демо/разработка) пользователя нет, но права
+        # администратора есть — раньше раздел был доступен, а ссылки на него не было.
+        can_admin=is_admin_request(request),
         is_owner=is_owner(request),
         tenant_name=_tenant_name(),
         csrf_token=csrf_for(settings.session_secret, session),
@@ -673,7 +682,15 @@ async def apply_company_form(form) -> str:
         "name", "inn", "kpp", "address", "phone", "email", "signer", "signature", "kp_intro",
         "account", "bank", "bik", "corr_account",
     )
-    values = {f"company_{key}": str(form.get(key, "")).strip()[:500] for key in allowed}
+    # Только те поля, которые реально пришли в форме. Мастер «Подключение»
+    # (шаг 1) не содержит банковских реквизитов и подписи письма, и запись всех
+    # ключей подряд молча стирала их — вместе с реквизитами в счёте и УПД.
+    # Пустое значение пришедшего поля по-прежнему означает «очистить».
+    values = {
+        f"company_{key}": str(form.get(key, "")).strip()[:500]
+        for key in allowed
+        if key in form
+    }
     vat_warning = ""
 
     # Расчёт клиента: ставка, режим цен и доставка. Пишем только если поля пришли —
@@ -1049,10 +1066,10 @@ def admin_context(request: Request) -> dict:
         "events": store.list_events(100),
         "pairs": store.learned_pairs(300),
         "learned_total": store.learned_count(),
+        "learned_active": store.learned_active_count(),
         "company": pipeline.company(),
         "calc": pipeline.calc(),
         "totals": store.stats(),
-        "report": store.report(30),
         "diagnostics": {
             "llm": bool(settings.llm_enabled and settings.llm_base_url),
             "llm_model": settings.llm_model or "—",
@@ -1082,8 +1099,17 @@ async def render_admin(request: Request, *, tab: str = "state", flash: str = "")
             company["users"] = cabinet.list_users(company["id"])
         context["clients"] = companies
     elif tab == "orders":
-        context["client_orders"] = CabinetStore(current_supplier_db(settings.db_path)).all_orders()
-    context["order_statuses"] = ORDER_STATUSES
+        orders = CabinetStore(current_supplier_db(settings.db_path)).all_orders()
+        for order in orders:
+            # В списке — только те статусы, в которые заказ действительно можно
+            # перевести. Раньше в select лежали все четыре, и выбор запрещённого
+            # (или уже текущего) заканчивался отказом сервера.
+            allowed = ORDER_TRANSITIONS.get(order["status"], frozenset())
+            order["next_statuses"] = [
+                status for status in ORDER_STATUSES
+                if status == order["status"] or status in allowed
+            ]
+        context["client_orders"] = orders
     context["order_labels"] = ORDER_STATUS_LABELS
     return page(
         "admin.html",
@@ -1286,7 +1312,12 @@ async def ui_admin_user_role(request: Request, user_id: str):
     if denied is not None:
         return denied
     form = await verified_form(request)
-    role = str(form.get("role", "manager"))
+    # Роль проверяем здесь: раньше подменённое значение (или правка формы)
+    # доходило до check_role и валило запрос в 500 вместо понятного сообщения.
+    try:
+        role = check_role(str(form.get("role", "")))
+    except ValueError as exc:
+        return RedirectResponse(f"/ui/admin/users?flash={quote(str(exc))}", status_code=303)
     current = store.user_by_id(user_id)
     if current is None:
         return RedirectResponse(f"/ui/admin/users?flash={quote('пользователь не найден')}", status_code=303)
@@ -1362,13 +1393,34 @@ async def ui_admin_client_create(request: Request):
         )
     password = str(form.get("password", "")).strip() or secrets.token_urlsafe(9)
     cabinet = CabinetStore(current_supplier_db(settings.db_path))
-    try:
-        company = cabinet.create_company(
-            name, inn=str(form.get("inn", "")).strip(), kpp=str(form.get("kpp", "")).strip()
+    # Проверяем всё, что можно проверить без записи: иначе компания создавалась,
+    # а пользователь — нет, и в списке оставался клиент, войти к которому некому.
+    if role not in CLIENT_ROLES:
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('роль: client_admin или client_manager')}",
+            status_code=status.HTTP_303_SEE_OTHER,
         )
+    if len(password) < 8:
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('пароль короче 8 символов')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    if cabinet.user_by_email(email) is not None:
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('этот e-mail уже занят в личном кабинете')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    company = cabinet.create_company(
+        name, inn=str(form.get("inn", "")).strip(), kpp=str(form.get("kpp", "")).strip()
+    )
+    try:
         cabinet.create_user(company["id"], email=email, password=password, role=role,
                             name=str(form.get("user_name", "")).strip())
     except (ValueError, sqlite3.IntegrityError) as exc:
+        # Откат: половина клиента хуже, чем ничего — иначе он висит в списке
+        # без единого входа и его приходится чистить руками.
+        cabinet.delete_company(company["id"])
+        store.log_event("client_create_failed", actor_of(request), f"{name} / {email}: {exc}"[:300])
         return RedirectResponse(
             f"/ui/admin?tab=clients&flash={quote(str(exc)[:160])}",
             status_code=status.HTTP_303_SEE_OTHER,
@@ -1385,7 +1437,14 @@ async def ui_admin_client_status(request: Request, company_id: str):
     if denied is not None:
         return denied
     form = await verified_form(request)
-    new_status = str(form.get("status", "active"))
+    new_status = str(form.get("status", "")).strip()
+    # Статус проверяем до записи: set_company_status бросает ValueError,
+    # и подменённое значение формы давало пустую страницу 500.
+    if new_status not in ("active", "blocked"):
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('статус компании: active или blocked')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     cabinet = CabinetStore(current_supplier_db(settings.db_path))
     if cabinet.company(company_id) is None:
         return RedirectResponse(
@@ -1461,6 +1520,15 @@ async def ui_admin_order_status(request: Request, order_id: str):
     if order is None:
         return RedirectResponse(
             f"/ui/admin?tab=orders&flash={quote('заказ не найден')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    if new_status == order["status"]:
+        # Форма приходит с уже выбранным текущим статусом, поэтому «просто
+        # нажал кнопку» — обычное дело. Это не ошибка и не повод писать клиенту
+        # письмо и лишнее событие в историю заказа.
+        label = ORDER_STATUS_LABELS.get(new_status, new_status)
+        return RedirectResponse(
+            f"/ui/admin?tab=orders&flash={quote(f'статус уже «{label}»')}",
             status_code=status.HTTP_303_SEE_OTHER,
         )
     transition_error = order_transition_error(order["status"], new_status)

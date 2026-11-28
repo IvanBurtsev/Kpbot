@@ -13,7 +13,7 @@
       {% for order in orders %}
       <tr>
         <td data-label="Номер"><a href="/cabinet/orders/{{ order.id }}">{{ order.number }}</a></td>
-        <td data-label="Дата" class="small muted">{{ order.created_at[:16].replace("T", " ") }}</td>
+        <td data-label="Дата" class="small muted">{{ order.created_at|dt_ru }}</td>
         <td data-label="Позиций" class="num">{{ order.line_count }}</td>
         <td data-label="Сумма" class="num">{{ "%.2f"|format(order.total|float) }} ₽</td>
         <td data-label="Статус"><span class="badge order-{{ order.status }}">{{ order.status_label }}</span></td>

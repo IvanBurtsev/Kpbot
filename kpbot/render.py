@@ -10,9 +10,11 @@ import logging
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -77,11 +79,33 @@ def _qty(value: object) -> str:
     return text.replace(".", ",")
 
 
+def _ui_zone() -> timezone | ZoneInfo:
+    """Часовой пояс интерфейса из настроек; при опечатке — UTC, а не падение."""
+    try:
+        return ZoneInfo(settings.timezone or "Europe/Moscow")
+    except Exception:  # нет tzdata в системе или опечатка в KPBOT_TIMEZONE
+        return timezone.utc
+
+
+def _to_ui_time(parsed: datetime) -> datetime:
+    """UTC из базы → местное время интерфейса. Время без зоны не трогаем."""
+    if parsed.tzinfo is None:
+        return parsed
+    try:
+        return parsed.astimezone(_ui_zone())
+    except (ValueError, OverflowError):
+        return parsed
+
+
 def dt_ru(value: object) -> str:
     """Дата и время для интерфейса: «2026-11-26T15:02:06» → «26.11.2026 15:02».
 
     Заголовок Date письма — RFC 2822 («Fri, 20 Nov 2026 10:00:00 +0300»), а не ISO:
     раньше карточка заявки показывала его как есть, обрезая по 16 символов.
+
+    В базе время в UTC. Показывать его как есть нельзя: на сервере в UTC журнал
+    админки отставал бы от московских часов на три часа. Поэтому переводим в
+    часовой пояс сервиса (KPBOT_TIMEZONE, по умолчанию Europe/Moscow).
     """
     text = str(value or "").strip()
     if not text:
@@ -89,13 +113,13 @@ def dt_ru(value: object) -> str:
     try:
         parsed = parsedate_to_datetime(text)
         if parsed is not None:
-            return parsed.strftime("%d.%m.%Y %H:%M")
+            return _to_ui_time(parsed).strftime("%d.%m.%Y %H:%M")
     except (TypeError, ValueError, IndexError):
         pass
     try:
-        from datetime import datetime
-
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).strftime("%d.%m.%Y %H:%M")
+        return _to_ui_time(datetime.fromisoformat(text.replace("Z", "+00:00"))).strftime(
+            "%d.%m.%Y %H:%M"
+        )
     except ValueError:
         return text[:16]
 

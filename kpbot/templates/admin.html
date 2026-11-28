@@ -67,7 +67,7 @@
           {% if diagnostics.pdf %}<span class="badge s-ok">включён</span>{% else %}<span class="badge s-rejected">выключен</span> <span class="muted small">остаются HTML и DOCX</span>{% endif %}
         </td>
       </tr>
-      <tr><th>Размер базы</th><td data-label="Размер базы" class="num">{{ diagnostics.db_mb }} МБ</td></tr>
+      <tr><th>Размер базы</th><td data-label="Размер базы">{{ diagnostics.db_mb }} МБ</td></tr>
     </tbody>
   </table>
 
@@ -102,7 +102,7 @@
             </form>
             <form method="post" action="/ui/admin/users/{{ user.id }}/password" class="line-form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <input type="password" name="password" placeholder="новый пароль" minlength="8" required>
+              <input type="password" name="password" placeholder="новый пароль" minlength="8" autocomplete="new-password" required>
               <button type="submit" class="mini">Пароль</button>
             </form>
             <form method="post" action="/ui/admin/users/{{ user.id }}/delete" class="inline"
@@ -126,7 +126,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="email" name="email" placeholder="почта" required>
     <input type="text" name="name" placeholder="имя (необязательно)">
-    <input type="password" name="password" placeholder="пароль, от 8 символов" minlength="8" required>
+    <input type="password" name="password" placeholder="пароль, от 8 символов" minlength="8" autocomplete="new-password" required>
     <select name="role">
       <option value="manager">manager</option>
       <option value="admin">admin</option>
@@ -164,7 +164,7 @@
           {% else %}<span class="muted">нет</span>{% endfor %}
         </td>
         <td data-label="Действия">
-          <div class="form-actions">
+          <div class="cell-actions">
             <form method="post" action="/ui/admin/clients/{{ c.id }}/status" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="status" value="{{ 'blocked' if c.status == 'active' else 'active' }}">
@@ -177,7 +177,7 @@
                 <option value="client_manager">client_manager</option>
                 <option value="client_admin">client_admin</option>
               </select>
-              <input type="text" name="password" placeholder="пароль (пусто — сгенерируем)">
+              <input type="password" name="password" placeholder="пароль (необязательно)" autocomplete="new-password">
               <button type="submit" class="mini">Добавить</button>
             </form>
           </div>
@@ -204,7 +204,7 @@
         <option value="client_admin">client_admin</option>
         <option value="client_manager">client_manager</option>
       </select>
-      <input type="text" name="password" placeholder="пароль (пусто — сгенерируем)">
+      <input type="password" name="password" placeholder="пароль (необязательно)" autocomplete="new-password">
     </div>
     <button type="submit" class="primary">Создать клиента и доступ</button>
     <span class="muted small">Клиент сразу сможет войти на /cabinet.</span>
@@ -223,22 +223,26 @@
       <tr>
         <td data-label="Номер"><b>{{ order.number }}</b></td>
         <td data-label="Компания">{{ order.company_name }}</td>
-        <td data-label="Дата" class="small muted">{{ order.created_at[:16].replace("T", " ") }}</td>
+        <td data-label="Дата" class="small muted">{{ order.created_at|dt_ru }}</td>
         <td data-label="Позиций" class="num">{{ order.line_count }}</td>
-        <td data-label="Сумма" class="num">{{ "%.2f"|format(order.total|float) }} ₽</td>
+        <td data-label="Сумма" class="num">{{ order.total|rub }} ₽</td>
         <td data-label="Статус"><span class="badge order-{{ order.status }}">{{ order.status_label }}</span></td>
         <td data-label="Действия">
           <div class="form-actions">
             {% if order.rfq_id %}<a class="mini" href="/ui/rfq/{{ order.rfq_id }}">заявка</a>{% endif %}
+            {% if order.next_statuses|length > 1 %}
             <form method="post" action="/ui/admin/orders/{{ order.id }}/status" class="line-form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <select name="status">
-                {% for status in order_statuses %}
+                {% for status in order.next_statuses %}
                 <option value="{{ status }}" {% if status == order.status %}selected{% endif %}>{{ order_labels.get(status, status) }}</option>
                 {% endfor %}
               </select>
               <button type="submit" class="mini">Статус</button>
             </form>
+            {% else %}
+            <span class="muted small">переходов нет — статус окончательный</span>
+            {% endif %}
           </div>
         </td>
       </tr>
@@ -252,7 +256,8 @@
   <h2>Что сервис выучил</h2>
   <p class="muted small">
     Пары «формулировка из письма → артикул», появившиеся из правок менеджеров.
-    Пара работает после двух подтверждений и отключается, если правок стало больше. Всего: <b>{{ escalated_total if escalated_total is defined else learned_total }}</b>.
+    Пара работает после двух подтверждений и отключается, когда правок становится
+    слишком много. Всего пар: <b>{{ learned_total }}</b>, из них работают: <b>{{ learned_active }}</b>.
   </p>
   {% if pairs %}
   <form method="post" action="/ui/admin/learned/forget"
@@ -263,7 +268,7 @@
   {% endif %}
   <table class="cards-table">
     <thead>
-      <tr><th>Формулировка</th><th>Артикул</th><th class="num">Подтверждений</th>
+      <tr><th>Формулировка</th><th>Артикул</th><th>Работает</th><th class="num">Подтверждений</th>
           <th class="num">Правок</th><th>Обновлено</th><th></th></tr>
     </thead>
     <tbody>
@@ -271,9 +276,13 @@
       <tr>
         <td data-label="Формулировка">{{ pair.key }}</td>
         <td data-label="Артикул"><code>{{ pair.sku }}</code></td>
+        <td data-label="Работает">
+          {% if pair.active %}<span class="badge s-ok">да</span>
+          {% else %}<span class="badge s-rejected">нет</span>{% endif %}
+        </td>
         <td data-label="Подтверждений" class="num">{{ pair.hits }}</td>
         <td data-label="Правок" class="num">{{ pair.misses }}</td>
-        <td data-label="Обновлено" class="small muted">{{ pair.updated_at[:16].replace("T", " ") }}</td>
+        <td data-label="Обновлено" class="small muted">{{ pair.updated_at|dt_ru }}</td>
         <td data-label="Удалить">
           <form method="post" action="/ui/admin/learned/forget" class="inline">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -283,7 +292,7 @@
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="6" class="muted">пока пусто — правьте строки в заявках, сервис запомнит</td></tr>
+      <tr><td colspan="7" class="muted">пока пусто — правьте строки в заявках, сервис запомнит</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -296,7 +305,7 @@
     <tbody>
       {% for event in events %}
       <tr>
-        <td data-label="Когда" class="small muted">{{ event.created_at[:16].replace("T", " ") }}</td>
+        <td data-label="Когда" class="small muted">{{ event.created_at|dt_ru }}</td>
         <td data-label="Что" class="small">{{ event.action }}</td>
         <td data-label="Кто" class="small">{{ event.actor }}</td>
         <td data-label="Подробности" class="small muted">{{ event.detail }}</td>
@@ -335,8 +344,15 @@
     </div>
     <label>Подписант (в КП) <input type="text" name="signer" value="{{ company.signer }}" maxlength="200"></label>
     <label>Подпись в письме клиенту
-      <textarea name="signature" rows="5" placeholder="С уважением,&#10;{{подписант}}&#10;{{компания}} · {{телефон}}">{{ company.signature }}</textarea>
-      <span class="muted small">Подстановки: <code>{{подписант}}</code>, <code>{{компания}}</code>, <code>{{телефон}}</code>, <code>{{почта}}</code>.</span>
+      {# Подстановки подписи — это текст письма, а не выражение шаблона: парные
+         фигурные скобки записаны HTML-мнемониками, иначе Jinja съедала их как
+         переменную (подсказка оставалась пустой), а инвариант «в ответе нет
+         необработанных {{ }}» ловил бы их как ошибку шаблона. #}
+      <textarea name="signature" rows="5"
+        placeholder="С уважением,&#10;&#123;&#123;подписант&#125;&#125;&#10;&#123;&#123;компания&#125;&#125; · &#123;&#123;телефон&#125;&#125;">{{ company.signature }}</textarea>
+      <span class="muted small">Подстановки: <code>&#123;&#123;подписант&#125;&#125;</code>,
+        <code>&#123;&#123;компания&#125;&#125;</code>, <code>&#123;&#123;телефон&#125;&#125;</code>,
+        <code>&#123;&#123;почта&#125;&#125;</code>.</span>
     </label>
     <label>Вводный текст КП (необязательно)
       <textarea name="kp_intro" rows="3" placeholder="Например: Цены действительны при заказе от 50 000 ₽">{{ company.kp_intro }}</textarea>

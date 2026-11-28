@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from urllib.parse import quote
 
 from .cabinet_store import (
+    ORDER_STATUS_LABELS,
     ORDER_STATUSES,
     CabinetStore,
 )
@@ -1387,6 +1388,10 @@ async def api_order_status(request: Request, order_id: str):
     order = cabinet.order(order_id)
     if order is None:
         return JSONResponse({"ok": False, "error": "заказ не найден"}, status_code=404)
+    if order["status"] == new_status:
+        # Повторная выгрузка того же статуса из 1С — не конфликт: интеграция
+        # должна уметь повторить запрос, не получая 409 и не плодя события.
+        return JSONResponse({"ok": True, "status": new_status, "notified": 0, "unchanged": True})
     error = order_transition_error(order["status"], new_status)
     if error:
         return JSONResponse({"ok": False, "error": error}, status_code=409)

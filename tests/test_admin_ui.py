@@ -129,6 +129,97 @@ class AdminPanelTest(unittest.TestCase):
         self.assertEqual(script.status_code, 200)
         self.assertIn("data-confirm", script.text)
 
+    def test_invalid_role_is_rejected_without_500(self) -> None:
+        # Регрессия: подменённое значение роли доходило до check_role и валило
+        # запрос в 500 вместо понятного сообщения.
+        user = store.create_user(email="role-guard@test.ru", password="strongpass1", role=ROLE_MANAGER)
+        token = csrf_from(self.client)
+        response = self.client.post(
+            f"/ui/admin/users/{user.id}/role",
+            data={"role": "client_admin", "csrf_token": token},
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("неизвестная роль", unquote(response.headers["location"]))
+        self.assertEqual(store.user_by_id(user.id).role, ROLE_MANAGER)
+
+    def test_invalid_company_status_is_rejected_without_500(self) -> None:
+        from kpbot.cabinet_store import CabinetStore
+
+        cabinet = CabinetStore(settings.db_path)
+        company = cabinet.create_company("ООО Статус-Тест")
+        token = csrf_from(self.client)
+        response = self.client.post(
+            f"/ui/admin/clients/{company['id']}/status",
+            data={"status": "что-угодно", "csrf_token": token},
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("active или blocked", unquote(response.headers["location"]))
+        self.assertEqual(cabinet.company(company["id"])["status"], "active")
+
+    def test_failed_client_creation_leaves_no_orphan_company(self) -> None:
+        # Компания и первый пользователь создаются двумя записями: если вторая
+        # падает, клиент без входа не должен оставаться в списке.
+        from kpbot.cabinet_store import CabinetStore
+
+        cabinet = CabinetStore(settings.db_path)
+        existing = cabinet.create_company("ООО Уже-Здесь")
+        cabinet.create_user(
+            existing["id"], email="busy@test.ru", password="password1", role="client_admin"
+        )
+        token = csrf_from(self.client)
+        response = self.client.post(
+            "/ui/admin/clients",
+            data={
+                "csrf_token": token,
+                "name": "ООО Осиротевшая",
+                "email": "busy@test.ru",
+                "role": "client_admin",
+            },
+        )
+        self.assertEqual(response.status_code, 303)
+        names = [item["name"] for item in cabinet.list_companies()]
+        self.assertNotIn("ООО Осиротевшая", names)
+
+    def test_learned_tab_marks_pairs_that_do_not_work(self) -> None:
+        # Вкладка «Обучение» должна показывать, какие пары реально влияют на
+        # разбор: правок больше, чем подтверждений — пара не работает.
+        store.forget_learned(None)
+        try:
+            store.learn_match("уголок 50 на 50", "ANG-50")
+            store.learn_match("уголок 50 на 50", "ANG-50")
+            store.learn_match("кабель 3 на 2.5", "CBL-3X25")
+            store.learn_miss("кабель 3 на 2.5", "CBL-3X25")
+            store.learn_miss("кабель 3 на 2.5", "CBL-3X25")
+            store.learn_miss("кабель 3 на 2.5", "CBL-3X25")
+            page = self.client.get("/ui/admin/learned")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("из них работают", page.text)
+            pairs = {item["key"]: item for item in store.learned_pairs(50)}
+            self.assertTrue(pairs["уголок 50 на 50"]["active"])
+            self.assertFalse(pairs["кабель 3 на 2.5"]["active"])
+            self.assertEqual(store.learned_active_count(), 1)
+        finally:
+            store.forget_learned(None)
+
+    def test_nav_shows_admin_link_for_shared_login(self) -> None:
+        # При входе общим паролем пользователя нет, но права администратора есть:
+        # ссылка на раздел должна быть на месте (раньше сервер пускал, а ссылки не было).
+        page = self.client.get("/ui")
+        self.assertIn('href="/ui/admin"', page.text)
+
+    def test_signature_placeholders_are_visible_in_form(self) -> None:
+        # Подстановки подписи — это текст письма, а не выражение шаблона.
+        # Jinja съедала {{подписант}} как переменную: подсказка была пустой
+        # («Подстановки: , , , .»), а в поле подписи стояли дырки.
+        # В разметке скобки записаны мнемониками — смотрим, что увидит браузер.
+        import html as html_module
+
+        raw = self.client.get("/ui/admin?tab=company").text
+        self.assertNotIn("{{", raw)  # инвариант: необработанных выражений нет
+        shown = html_module.unescape(raw)
+        for token in ("{{подписант}}", "{{компания}}", "{{телефон}}", "{{почта}}"):
+            self.assertIn(token, shown, token)
+
 
 if __name__ == "__main__":
     unittest.main()

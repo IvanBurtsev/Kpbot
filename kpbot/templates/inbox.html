@@ -83,7 +83,7 @@
     <tbody>
       {% for r in rfqs %}
       <tr>
-        <td data-label="Получено" class="small muted">{{ r.created_at[:16].replace("T", " ") }}</td>
+        <td data-label="Получено" class="small muted">{{ r.created_at|dt_ru }}</td>
         <td data-label="От кого" class="small">{{ r.sender_name or r.sender }}</td>
         <td data-label="Тема"><a href="/ui/rfq/{{ r.id }}">{{ r.subject }}</a></td>
         <td data-label="Исполнитель" class="small">

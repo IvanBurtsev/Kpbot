@@ -52,7 +52,7 @@
       {% for order in orders %}
       <tr>
         <td data-label="Номер"><a href="/cabinet/orders/{{ order.id }}">{{ order.number }}</a></td>
-        <td data-label="Дата" class="small muted">{{ order.created_at[:16].replace("T", " ") }}</td>
+        <td data-label="Дата" class="small muted">{{ order.created_at|dt_ru }}</td>
         <td data-label="Статус"><span class="badge order-{{ order.status }}">{{ order.status_label }}</span></td>
         <td data-label="Сумма" class="num">{{ "%.2f"|format(order.total|float) }} ₽</td>
         <td><a class="mini" href="/cabinet/orders/{{ order.id }}">Открыть</a></td>
@@ -74,7 +74,7 @@
     <tbody>
       {% for event in events %}
       <tr>
-        <td data-label="Когда" class="small muted">{{ event.created_at[:16].replace("T", " ") }}</td>
+        <td data-label="Когда" class="small muted">{{ event.created_at|dt_ru }}</td>
         <td data-label="Заказ"><a href="/cabinet/orders/{{ event.order_id }}">{{ event.number }}</a></td>
         <td data-label="Событие"><span class="badge order-{{ event.status }}">{{ event.status_label }}</span></td>
       </tr>

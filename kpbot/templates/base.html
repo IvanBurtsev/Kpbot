@@ -19,7 +19,7 @@
     {% if is_owner %}
     <a href="/ui/ops"{% if active_page == "ops" %} class="active"{% endif %}>Клиенты</a>
     {% endif %}
-    {% if is_admin %}
+    {% if can_admin %}
     <a href="/ui/setup"{% if active_page == "setup" %} class="active"{% endif %}>Подключение</a>
     <a href="/ui/admin"{% if active_page == "admin" %} class="active"{% endif %}>Админка</a>
     {% endif %}

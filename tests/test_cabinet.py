@@ -352,6 +352,82 @@ class AdminAndDocsTest(CabinetBase):
         self.assertIn("Что происходит с заказами", dashboard.text)
         self.assertIn("Отгружен", dashboard.text)
 
+    def test_forbidden_transition_is_explained_not_500(self) -> None:
+        # Регрессия: order_transition_error ссылался на несозданное имя
+        # ORDER_STATUS_LABELS, и любой запрещённый переход отдавал 500 вместо
+        # объяснения — в админке и в API для 1С.
+        order_id = self._order()
+        admin = self._supplier()
+        token = csrf_from(admin.get("/ui/admin?tab=orders").text)
+        self.assertEqual(
+            admin.post(
+                f"/ui/admin/orders/{order_id}/status",
+                data={"csrf_token": token, "status": "shipped"},
+            ).status_code,
+            303,
+        )
+        back = admin.post(
+            f"/ui/admin/orders/{order_id}/status",
+            data={"csrf_token": token, "status": "pending"},
+        )
+        self.assertEqual(back.status_code, 303)
+        self.assertIn("нельзя перевести", unquote(back.headers["location"]))
+        self.assertEqual(self.cabinet.order(order_id)["status"], "shipped")
+
+    def test_same_status_is_not_an_error(self) -> None:
+        # Форма приходит с выбранным текущим статусом: «нажал кнопку» не должно
+        # давать ошибку, письмо клиенту и лишнее событие в истории заказа.
+        order_id = self._order()
+        admin = self._supplier()
+        token = csrf_from(admin.get("/ui/admin?tab=orders").text)
+        before = len(self.cabinet.recent_order_events(self.company["id"], limit=100))
+        response = admin.post(
+            f"/ui/admin/orders/{order_id}/status",
+            data={"csrf_token": token, "status": "pending"},
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("статус уже", unquote(response.headers["location"]))
+        self.assertEqual(
+            len(self.cabinet.recent_order_events(self.company["id"], limit=100)), before
+        )
+
+    def test_terminal_status_has_no_status_form(self) -> None:
+        order_id = self._order()
+        admin = self._supplier()
+        token = csrf_from(admin.get("/ui/admin?tab=orders").text)
+        admin.post(
+            f"/ui/admin/orders/{order_id}/status",
+            data={"csrf_token": token, "status": "shipped"},
+        )
+        page = admin.get("/ui/admin?tab=orders")
+        self.assertIn("переходов нет", page.text)
+
+    def test_1c_api_forbidden_transition_is_409(self) -> None:
+        order_id = self._order()
+        client = TestClient(app, follow_redirects=False)
+        headers = {"X-API-Key": settings.api_key}
+        shipped = client.post(
+            f"/cabinet/api/1c/orders/{order_id}/status",
+            json={"status": "shipped"},
+            headers=headers,
+        )
+        self.assertEqual(shipped.status_code, 200)
+        refused = client.post(
+            f"/cabinet/api/1c/orders/{order_id}/status",
+            json={"status": "pending"},
+            headers=headers,
+        )
+        self.assertEqual(refused.status_code, 409)
+        self.assertIn("нельзя", refused.json()["error"])
+        # повторная выгрузка того же статуса — идемпотентна
+        again = client.post(
+            f"/cabinet/api/1c/orders/{order_id}/status",
+            json={"status": "shipped"},
+            headers=headers,
+        )
+        self.assertEqual(again.status_code, 200)
+        self.assertTrue(again.json().get("unchanged"))
+
     def test_supplier_resets_client_password(self) -> None:
         admin = self._supplier()
         page = admin.get("/ui/admin?tab=clients")

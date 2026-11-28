@@ -6,7 +6,7 @@
   <h1>Заказ {{ order.number }}</h1>
   <p>
     <span class="badge order-{{ order.status }}">{{ order.status_label }}</span>
-    <span class="muted small">от {{ order.created_at[:16].replace("T", " ") }} · {{ company.name }}</span>
+    <span class="muted small">от {{ order.created_at|dt_ru }} · {{ company.name }}</span>
   </p>
   {% if rfq_status_label %}
   <p class="small">

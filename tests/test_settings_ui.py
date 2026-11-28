@@ -99,6 +99,54 @@ class CompanySettingsTest(unittest.TestCase):
         manager.post("/ui/login", data={"email": "mgr-settings@test.ru", "password": "managerpass"})
         self.assertEqual(manager.get("/ui/settings").status_code, 403)
 
+    def test_wizard_step_1_does_not_wipe_bank_details(self) -> None:
+        """Мастер «Подключение» не содержит банковских полей.
+
+        Раньше apply_company_form записывал все ключи подряд, и сохранение шага 1
+        стирало расчётный счёт, банк, корр. счёт, подпись и вводный текст — они
+        уходят в счёт и УПД клиента, то есть пропадали из документов.
+        """
+        token = csrf(self.client)
+        self.client.post(
+            "/ui/settings",
+            data={
+                "csrf_token": token,
+                "name": "ООО «Банк»",
+                "account": "40702810100000012345",
+                "bank": "ПАО Сбербанк",
+                "bik": "044525225",
+                "corr_account": "30101810400000000225",
+                "signature": "С уважением, {{подписант}}",
+                "kp_intro": "Цены действительны 7 дней",
+            },
+        )
+        saved = store.get_settings()
+        self.assertEqual(saved.get("company_bank"), "ПАО Сбербанк")
+
+        # шаг 1 визарда: только реквизиты шапки КП
+        self.client.post(
+            "/ui/setup/company",
+            data={
+                "csrf_token": token,
+                "name": "ООО «Банк»",
+                "inn": "7700000000",
+                "kpp": "770001001",
+                "address": "Москва",
+                "phone": "+7 495 000-00-00",
+                "email": "sales@example.ru",
+                "signer": "Иванов И. И.",
+                "color": "#1a5fd0",
+            },
+        )
+        after = store.get_settings()
+        self.assertEqual(after.get("company_account"), "40702810100000012345")
+        self.assertEqual(after.get("company_bank"), "ПАО Сбербанк")
+        self.assertEqual(after.get("company_bik"), "044525225")
+        self.assertEqual(after.get("company_corr_account"), "30101810400000000225")
+        self.assertEqual(after.get("company_signature"), "С уважением, {{подписант}}")
+        self.assertEqual(after.get("company_kp_intro"), "Цены действительны 7 дней")
+        self.assertEqual(after.get("company_address"), "Москва")  # пришедшее поле обновилось
+
 
 if __name__ == "__main__":
     unittest.main()
