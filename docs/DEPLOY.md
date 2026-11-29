@@ -302,9 +302,65 @@ journalctl -u kpbot -n 100 --no-pager
 
 ## 8. Чего в этой версии нет (осознанно)
 
-- Postgres и мультитенантность — при 3+ клиентах;
-- роли и права — сейчас один пароль на всех;
+- Postgres и очередь в Redis — при 3+ клиентах (сейчас один процесс и SQLite);
 - биллинг и самостоятельная регистрация;
-- мониторинг Prometheus и алерты;
+- мониторинг Prometheus и алерты (есть health, журнал, doctor и сторож);
 - PDF на сервере включится сам, если есть Chromium/Chrome (на Windows-песочнице он недоступен),
   иначе остаются HTML и DOCX.
+
+## 9. Если прод не отвечает (памятка дежурного)
+
+Проверять по порядку, начиная с самого дешёвого. Не перезапускать «на всякий
+случай» до проверки журнала: причина обычно уже написана.
+
+```bash
+cd /opt/kpbot
+
+# 1. Сервис и порт
+systemctl is-active kpbot
+systemctl status kpbot --no-pager -n 30
+curl -fsS http://127.0.0.1:8100/healthz || echo "health не ответил"
+
+# 2. Что именно сломалось: ошибки за сутки, без всего шума
+journalctl -u kpbot --since '24 hours ago' -p err --no-pager | tail -50
+journalctl -u kpbot -n 100 --no-pager | tail -100
+
+# 3. Свободное место и база
+df -h /
+.venv/bin/python scripts/doctor.py
+sqlite3 data/kpbot.sqlite3 'PRAGMA quick_check;'
+
+# 4. Таймеры (опрос почты, outbox, бэкап, сторож)
+systemctl list-timers 'kpbot*' --no-pager
+systemctl status kpbot-poll.service kpbot-backup.service --no-pager -n 20
+```
+
+Что делать по результату:
+
+| Симптом | Действие |
+|---|---|
+| `systemctl is-active` = `inactive`/`failed` | `systemctl restart kpbot`, затем health и smoke |
+| health не отвечает, журнал чист | проверить `ss -ltnp \| grep 8100`, свободное место, `df -h`; перезапустить |
+| `disk full` | удалить старые бэкапы (`backup --keep 14`), `.tmp`, логи; перезапустить |
+| `database is locked` | остановить сервис, проверить один ли процесс (`pgrep -af kpbot`), запустить снова |
+| health ок, но письма не идут | `mail-check`; `systemctl start kpbot-poll.service`; смотреть `journalctl -u kpbot-poll` |
+| health ок, КП не уходят | `smtp-check`; `python -m kpbot.cli retry-outbox`; смотреть `outbox_stats` в админке |
+| после деплоя всё сломалось | `git log -1`, затем откат: `git checkout <предыдущий-коммит>` и `./deploy/deploy.sh` |
+
+Откат и восстановление:
+
+```bash
+# откат кода: deploy.sh сам делает git pull и рестарт
+cd /opt/kpbot && git log -1 --oneline
+git checkout <good-commit> && ./deploy/deploy.sh
+
+# восстановление базы (сервис на время остановить)
+systemctl stop kpbot
+.venv/bin/python -m kpbot.cli restore --file data/backups/kpbot-....sqlite3 --yes
+systemctl start kpbot
+curl -fsS http://127.0.0.1:8100/healthz
+```
+
+Инцидент-дрилл 29.11.2026: «сервис остановлен» → `deploy.sh` вернул health за
+6 секунд; «заведомо ломающая сборка» → `deploy.sh` вернул предыдущий коммит за
+8 секунд, дерево чистое. Оба сценария проверены на проде.
