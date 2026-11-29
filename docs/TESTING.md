@@ -64,6 +64,19 @@ python scripts/e2e/pass.py --url http://127.0.0.1:8010 `
 сохраняется, логотип большой/не картинка/нормальный, новое КП с новым
 названием, дубль почты, блокировка и разблокировка пользователя.
 
+Кабинет покупателя:
+
+```powershell
+python scripts/e2e/pass.py --url http://127.0.0.1:8010 `
+  --admin-email admin@local --admin-password '...' `
+  --client-admin-email director@example.ru --client-admin-password '...' `
+  --scenario cabinet
+```
+
+10 шагов: каталог → корзина → заказ → счёт/КП/УПД/акт (суммы сверяются
+с заказом) → повтор заказа → «забыл пароль» → битая ссылка сброса. Для стенда
+клиент создаётся `python -m kpbot.cli cabinet-demo`.
+
 ## HTTP-матрица и CSRF
 
 ```powershell

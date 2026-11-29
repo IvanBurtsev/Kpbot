@@ -892,7 +892,7 @@ class Runner:
             scenario = getattr(self.args, "scenario", "matrix")
             if scenario in ("matrix", "all"):
                 self._run_roles(page)
-            for name in ("demo", "setup", "ops", "admin"):
+            for name in ("demo", "setup", "ops", "admin", "cabinet"):
                 if scenario == name or scenario == "all":
                     self._run_scenario(page, name)
         except Exception as exc:  # noqa: BLE001
@@ -1094,15 +1094,16 @@ class Runner:
         print(f"{mark} {ROLE_LABELS.get(role, role):22} {width:>4}px {path:42} {detail}")
 
     def _run_scenario(self, page: BrowserPage, name: str) -> None:
-        """Сценарий пути: одно письмо/мастер/клиенты — по имени."""
-        creds = self.credentials_for("admin")
+        """Сценарий пути: одно письмо/мастер/клиенты/кабинет — по имени."""
+        role = "client_admin" if name == "cabinet" else "admin"
+        creds = self.credentials_for(role)
         if creds is None:
             cell = CellResult(role="scenario", page=f"{name}-login", path="", width=0)
-            cell.skipped = "нет логина/пароля администратора"
+            cell.skipped = f"нет логина/пароля {role}"
             self.cells.append(cell)
             return
         page.cdp.call("Network.clearBrowserCookies")
-        login = page.login("ui", *creds)
+        login = page.login("cabinet" if name == "cabinet" else "ui", *creds)
         if not login.get("ok"):
             cell = CellResult(role="scenario", page=f"{name}-login", path="", width=0)
             cell.fail(f"вход не выполнен: {login.get('detail')}")
@@ -1115,6 +1116,8 @@ class Runner:
             scenario = SetupScenario(page, self.shots_dir)
         elif name == "ops":
             scenario = OpsScenario(page, self.shots_dir)
+        elif name == "cabinet":
+            scenario = CabinetScenario(page, self.shots_dir, self.base)
         else:
             scenario = AdminScenario(page, self.shots_dir, self.base)
         try:
@@ -1944,6 +1947,205 @@ class AdminScenario:
         return self.results
 
 
+class CabinetScenario:
+    """Путь покупателя: каталог → корзина → заказ → документы → повтор."""
+
+    def __init__(self, page: BrowserPage, out_dir: Path, base: str) -> None:
+        self.page = page
+        self.out_dir = out_dir
+        self.base = base
+        self.results: list[CellResult] = []
+
+    def _cell(self, name: str, path: str) -> CellResult:
+        cell = CellResult(role="scenario", page=name, path=path, width=WIDTHS["desktop"])
+        self.results.append(cell)
+        return cell
+
+    def _text(self) -> str:
+        return self.page.evaluate("document.body ? document.body.innerText : ''") or ""
+
+    def _shot(self, cell: CellResult, name: str) -> None:
+        target = self.out_dir / f"cabinet-{name}.png"
+        if self.page.screenshot(target):
+            cell.screenshot = str(target.relative_to(ROOT)) if target.is_relative_to(ROOT) else str(target)
+
+    def _console(self, path: str, info: dict) -> list[str]:
+        return error_texts(
+            info.get("events") or (),
+            ignore_urls=(self.base + path, info.get("url") or ""),
+        )
+
+    def run(self) -> list[CellResult]:
+        # 1. Каталог: кладём первую доступную позицию в корзину.
+        cell = self._cell("cabinet-01-catalog", "/cabinet/catalog")
+        info = self.page.goto("/cabinet/catalog")
+        cell.status = (info.get("navigation") or {}).get("status")
+        if "Каталог" not in (info.get("text") or ""):
+            cell.ok = False
+            cell.problems.append("каталог не открылся")
+        added = self.page.evaluate(
+            """
+            (function(){
+              const button = document.querySelector('form[action="/cabinet/cart/add"] button:not([disabled])');
+              if (!button) return false;
+              button.click();
+              return true;
+            })()
+            """
+        )
+        if not added:
+            cell.ok = False
+            cell.problems.append("нет доступной позиции для заказа")
+            return self.results
+        self.page.wait_for(
+            "document.body && document.body.innerText.includes('добавлено в корзину')", 15
+        )
+        if "добавлено в корзину" not in self._text():
+            cell.ok = False
+            cell.problems.append("позиция не добавилась в корзину")
+        self._shot(cell, "01-catalog")
+
+        # 2. Корзина: позиция, суммы, оформление.
+        cell = self._cell("cabinet-02-cart", "/cabinet/cart")
+        info = self.page.goto("/cabinet/cart")
+        text = info.get("text") or ""
+        if "Корзина пуста" in text:
+            cell.ok = False
+            cell.problems.append("корзина пуста после добавления")
+        if "НДС" not in text or "Итого" not in text:
+            cell.ok = False
+            cell.problems.append("в корзине нет НДС или итога")
+        if self.page.evaluate("!!document.querySelector('form[action=\"/cabinet/orders\"]')") is False:
+            cell.ok = False
+            cell.problems.append("нет кнопки оформления заказа")
+        self._shot(cell, "02-cart")
+        if not cell.ok:
+            return self.results
+
+        # 3. Заказ: карточка, сумма, документы.
+        cell = self._cell("cabinet-03-order", "/cabinet/orders")
+        self.page.click_submit("/cabinet/orders")
+        if not self.page.wait_for("location.pathname.startsWith('/cabinet/orders/')", 20):
+            cell.ok = False
+            cell.problems.append("заказ не создан")
+            return self.results
+        order_id = str(self.page.evaluate("location.pathname") or "").rsplit("/", 1)[-1]
+        text = self._text()
+        if "Итого с НДС" not in text:
+            cell.ok = False
+            cell.problems.append("в заказе нет итога с НДС")
+        if "Состав заказа" not in text:
+            cell.ok = False
+            cell.problems.append("в заказе нет состава")
+        total = str(self.page.evaluate(
+            "document.querySelector('.cabinet-totals .total b')?.innerText || ''"
+        ) or "").strip()
+        if not total:
+            cell.ok = False
+            cell.problems.append("не удалось прочитать итог заказа")
+        self._shot(cell, "03-order")
+
+        # 4. Счёт: открывается, суммы сходятся с заказом.
+        cell = self._cell("cabinet-04-invoice", f"/cabinet/orders/{order_id}/doc/invoice")
+        info = self.page.goto(f"/cabinet/orders/{order_id}/doc/invoice")
+        text = info.get("text") or ""
+        cell.status = (info.get("navigation") or {}).get("status")
+        if "Счёт на оплату" not in text:
+            cell.ok = False
+            cell.problems.append("счёт не открылся")
+        if total and total not in text:
+            cell.ok = False
+            cell.problems.append(f"сумма счёта не совпала с заказом ({total})")
+        if "22%" not in text.replace(" ", ""):
+            cell.ok = False
+            cell.problems.append("в счёте нет ставки НДС 22 %")
+        self._shot(cell, "04-invoice")
+
+        # 5. КП и УПД: документы открываются и содержат сумму.
+        for kind, marker in (("kp", "Коммерческое предложение"),
+                             ("upd", "Универсальный передаточный документ")):
+            cell = self._cell(f"cabinet-05-{kind}", f"/cabinet/orders/{order_id}/doc/{kind}")
+            info = self.page.goto(f"/cabinet/orders/{order_id}/doc/{kind}")
+            text = info.get("text") or ""
+            if marker not in text:
+                cell.ok = False
+                cell.problems.append(f"документ «{marker}» не открылся")
+            if total and total not in text:
+                cell.ok = False
+                cell.problems.append(f"сумма {kind} не совпала с заказом")
+            console = self._console(f"/cabinet/orders/{order_id}/doc/{kind}", info)
+            if console:
+                cell.ok = False
+                cell.problems.append(f"ошибок консоли: {len(console)}")
+            self._shot(cell, f"05-{kind}")
+
+        # 6. Акт сверки: заказ в периоде.
+        cell = self._cell("cabinet-06-act", "/cabinet/documents/act")
+        info = self.page.goto("/cabinet/documents/act")
+        text = info.get("text") or ""
+        if "Акт сверки" not in text:
+            cell.ok = False
+            cell.problems.append("акт сверки не открылся")
+        if total and total not in text:
+            cell.ok = False
+            cell.problems.append("суммы акта не совпали с заказом")
+        self._shot(cell, "06-act")
+
+        # 7. Повтор заказа: позиции возвращаются в корзину.
+        cell = self._cell("cabinet-07-repeat", f"/cabinet/orders/{order_id}")
+        self.page.goto(f"/cabinet/orders/{order_id}")
+        self.page.click_submit(f"/cabinet/orders/{order_id}/repeat")
+        self.page.wait_for(
+            "document.body && document.body.innerText.includes('позиции последнего заказа')", 15
+        )
+        text = self._text()
+        if "позиции последнего заказа" not in text:
+            cell.ok = False
+            cell.problems.append("повтор не вернул позиции в корзину")
+        if "Корзина пуста" in text:
+            cell.ok = False
+            cell.problems.append("корзина пуста после повтора")
+        self._shot(cell, "07-repeat")
+
+        # 8. Забыл пароль без SMTP: ответ не подтверждает адрес, но объясняет.
+        cell = self._cell("cabinet-08-forgot", "/cabinet/forgot")
+        self.page.goto("/cabinet/forgot")
+        self.page.evaluate(
+            """
+            (function(){
+              const form = document.querySelector('form[action="/cabinet/forgot"]');
+              if (!form) return false;
+              const email = form.querySelector('input[name="email"]');
+              if (email) email.value = "buyer@example.ru";
+              const button = form.querySelector('button[type="submit"]');
+              if (button) button.click(); else form.submit();
+              return true;
+            })()
+            """
+        )
+        self.page.wait_for(
+            "document.body && document.body.innerText.includes('Если такой адрес есть')", 15
+        )
+        if "Если такой адрес есть" not in self._text():
+            cell.ok = False
+            cell.problems.append("запрос сброса не дал понятного ответа")
+        self._shot(cell, "08-forgot")
+
+        # 9. Битая ссылка сброса — понятная ошибка, не 500.
+        cell = self._cell("cabinet-09-reset-bad", "/cabinet/reset")
+        info = self.page.goto("/cabinet/reset?t=bogus")
+        text = info.get("text") or ""
+        cell.status = (info.get("navigation") or {}).get("status")
+        if "недействительна" not in text:
+            cell.ok = False
+            cell.problems.append("битая ссылка сброса не объяснена")
+        if cell.status != 400:
+            cell.ok = False
+            cell.problems.append(f"битая ссылка отдала {cell.status}, ожидался 400")
+        self._shot(cell, "09-reset-bad")
+        return self.results
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Браузерный проход kpbot по матрице экранов")
     parser.add_argument("--url", default=os.environ.get("KPBOT_URL", "http://127.0.0.1:8010"))
@@ -1955,8 +2157,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="ограничить роли (можно несколько раз)")
     parser.add_argument("--pages", default="", help="список имён страниц через запятую")
     parser.add_argument(
-        "--scenario", choices=("matrix", "demo", "setup", "ops", "admin", "all"), default="matrix",
-        help="matrix — экраны; demo — письмо; setup — мастер; ops — клиенты; admin — админка; all — всё",
+        "--scenario", choices=("matrix", "demo", "setup", "ops", "admin", "cabinet", "all"),
+        default="matrix",
+        help="matrix — экраны; demo — письмо; setup — мастер; ops — клиенты; "
+             "admin — админка; cabinet — покупка; all — всё",
     )
     parser.add_argument("--skip-widths", default="", help="desktop,mobile — какие ширины не проверять")
     parser.add_argument("--no-screenshots", action="store_true")
