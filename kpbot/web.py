@@ -85,7 +85,11 @@ register_settings_secrets(settings)
 log = logging.getLogger("kpbot.web")
 
 app = FastAPI(
-    title="kpbot", version=__version__, docs_url="/api/docs", openapi_url="/api/openapi.json"
+    title="kpbot",
+    version=__version__,
+    docs_url=None,      # свои страницы: CDN Swagger блокируется политикой CSP
+    redoc_url=None,
+    openapi_url="/api/openapi.json",
 )
 app.mount("/static", StaticFiles(directory=str(settings.static_dir)), name="static")
 app.include_router(cabinet_router)
@@ -240,6 +244,51 @@ def _audit_tenants() -> None:
 async def healthz() -> dict:
     """Для reverse proxy и systemd: без авторизации, ничего чувствительного."""
     return {"status": "ok", "version": __version__}
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> FileResponse:
+    """Браузер просит /favicon.ico сам, даже если в HTML указан PNG.
+
+    Без этого маршрута каждая страница писала в консоль «Failed to load
+    resource: 404», и проверка «0 ошибок консоли» была невыполнима.
+    """
+    return FileResponse(settings.static_dir / "favicon-32.png", media_type="image/png")
+
+
+DOCS_HTML = """<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>kpbot API</title>
+  <link rel="icon" type="image/png" href="/static/favicon-32.png">
+  <link rel="stylesheet" href="/static/docs/swagger-ui.css">
+  <style>body{margin:0;background:#fafbfc}</style>
+</head>
+<body>
+  <div id="swagger-ui"></div>
+  <script src="/static/docs/swagger-ui-bundle.js"></script>
+  <script src="/static/docs/swagger-init.js"></script>
+</body>
+</html>"""
+
+
+@app.get("/api/docs", include_in_schema=False)
+async def api_docs() -> HTMLResponse:
+    """Документация API локальными файлами: работает без интернета и при CSP.
+
+    Раньше страница собиралась FastAPI с CDN jsdelivr и inline-скриптом:
+    политика `script-src 'self'` блокировала и то и другое, и /api/docs
+    открывался пустым. Теперь Swagger UI лежит в /static/docs.
+    """
+    return HTMLResponse(DOCS_HTML)
+
+
+@app.get("/redoc", include_in_schema=False)
+async def redoc_redirect() -> RedirectResponse:
+    """ReDoc больше не отдельная страница: одна документация, один адрес."""
+    return RedirectResponse("/api/docs", status_code=status.HTTP_303_SEE_OTHER)
 
 
 # ---------- helpers ----------
@@ -1672,7 +1721,7 @@ def ui_ops(request: Request, flash: str = "", error: str = ""):
     if not is_authenticated(request):
         return login_redirect(request)
     if not is_owner(request):
-        raise HTTPException(status_code=403, detail="раздел владельца сервиса")
+        return PlainTextResponse("раздел владельца сервиса", status_code=403)
     tenants = _ops_tenants()
     return page(
         "ops.html",
@@ -1689,7 +1738,7 @@ def ui_ops(request: Request, flash: str = "", error: str = ""):
 @app.post("/ui/ops/create")
 async def ui_ops_create(request: Request):
     if not is_owner(request):
-        raise HTTPException(status_code=403, detail="раздел владельца сервиса")
+        return PlainTextResponse("раздел владельца сервиса", status_code=403)
     form = await verified_form(request)
     name = str(form.get("name", "")).strip()[:120]
     email = normalize_email(str(form.get("email", "")))
@@ -1767,7 +1816,7 @@ async def ui_ops_create(request: Request):
 @app.post("/ui/ops/switch")
 async def ui_ops_switch(request: Request):
     if not is_owner(request):
-        raise HTTPException(status_code=403, detail="раздел владельца сервиса")
+        return PlainTextResponse("раздел владельца сервиса", status_code=403)
     form = await verified_form(request)
     tenant_id = str(form.get("tenant_id", "")).strip()
     tenant = registry.get(tenant_id)
@@ -1806,7 +1855,7 @@ async def ui_ops_switch(request: Request):
 @app.post("/ui/ops/status")
 async def ui_ops_status(request: Request):
     if not is_owner(request):
-        raise HTTPException(status_code=403, detail="раздел владельца сервиса")
+        return PlainTextResponse("раздел владельца сервиса", status_code=403)
     form = await verified_form(request)
     tenant_id = str(form.get("tenant_id", "")).strip()
     status_value = str(form.get("status", "")).strip()
@@ -1843,7 +1892,7 @@ async def ui_ops_status(request: Request):
 async def ui_ops_key(request: Request):
     """Выпуск нового ключа API клиенту. Ключ показывается один раз."""
     if not is_owner(request):
-        raise HTTPException(status_code=403, detail="раздел владельца сервиса")
+        return PlainTextResponse("раздел владельца сервиса", status_code=403)
     form = await verified_form(request)
     tenant_id = str(form.get("tenant_id", "")).strip()
     tenant = registry.get(tenant_id)
@@ -2646,7 +2695,15 @@ async def ui_kp_html(request: Request, rfq_id: str):
     path = pipeline.out_dir() / f"{rfq_id}.html"
     if not path.exists():
         raise HTTPException(status_code=404, detail="КП ещё не сформировано")
-    return FileResponse(path, media_type="text/html", filename=f"kp-{rfq_id[:8]}.html")
+    # КП для просмотра открывается в браузере, а не скачивается: с filename
+    # Starlette ставит Content-Disposition: attachment, и вкладка оставалась
+    # на прежней странице, а человек искал файл в «Загрузках».
+    return FileResponse(
+        path,
+        media_type="text/html",
+        filename=f"kp-{rfq_id[:8]}.html",
+        content_disposition_type="inline",
+    )
 
 
 @app.get("/ui/rfq/{rfq_id}/kp.pdf")
