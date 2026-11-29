@@ -97,7 +97,8 @@ api (FastAPI) ── pipeline (use case) ──┬── domain      (сущно
 Уровни: unit (домен без I/O) → интеграционные (пайплайн на временной БД) → API (TestClient:
 ключ, CSRF, лимиты, заголовки) → сквозной HTTP-сценарий (письмо → карточка → одобрение →
 экспорт, `tests/test_e2e_flow.py`). Для живого сервиса — `scripts/smoke.py`, для вёрстки —
-опциональный `scripts/e2e_browser.py` (нужен Playwright).
+браузерный харнесс `scripts/e2e/pass.py` (системный Chrome по CDP, без Playwright);
+`scripts/e2e_browser.py` остаётся опциональным.
 
 Прогон изолирован: `tests/support.py` отключает `.env` и сеть, у каждого запуска свой
 каталог данных. Запуск: `python -m unittest discover -s tests`.
