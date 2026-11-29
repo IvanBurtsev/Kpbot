@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SKIP_DIRS = {".tmp", "node_modules", "vendor", "1c-test", ".git"}
+SKIP_DIRS = {".tmp", "node_modules", "vendor", "1c-test", ".git", ".venv"}
 # Архивный пакет дизайна: ссылки внутри указывают на файлы, которых в
 # репозитории нет, и это нормально — он хранится как снимок, а не как документация.
 SKIP_PREFIXES = ("docs/archive/",)
