@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import sqlite3
 import uuid
@@ -27,12 +28,13 @@ from .cabinet_store import (
     ORDER_STATUS_LABELS,
     ORDER_STATUSES,
     CabinetStore,
+    local_today,
 )
 from .config import settings
-from .domain import LineStatus, PriceItem, Quote, RfqLine, ValidationError, price_quote
+from .domain import LineStatus, PriceItem, Quote, RfqLine, ValidationError, money, price_quote
 from .pipeline import calc_settings, tenant_out_dir
 from .mailer import MailError, Mailer
-from .render import html_to_pdf, render_template
+from .render import date_local, html_to_pdf, render_template
 from .security import (
     RateLimiter,
     client_ip as resolve_client_ip,
@@ -51,6 +53,9 @@ from .tenant_ctx import CLIENT_TENANT_COOKIE, current_client_db
 router = APIRouter(prefix="/cabinet", tags=["cabinet"])
 CLIENT_COOKIE = "kpbot_client_session"
 CSRF_FIELD = "csrf_token"
+# Заказ — uuid4().hex: только 32 hex. Значение из адреса идёт в имя файла
+# документа, поэтому формат проверяется до любой работы с диском.
+ORDER_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 log = logging.getLogger("kpbot.cabinet")
 
@@ -145,6 +150,12 @@ def _page(request: Request, template: str, *, code: int = 200, **context) -> HTM
     company = context.pop("company", None)
     if company is None and user:
         company = _company(request, user)
+    # Подсветка текущего пункта меню: без неё клиент не понимает, где он.
+    active = ""
+    for name in ("catalog", "cart", "orders", "password"):
+        if request.url.path.startswith(f"/cabinet/{name}"):
+            active = name
+            break
     body = render_template(
         template,
         request=request,
@@ -152,6 +163,7 @@ def _page(request: Request, template: str, *, code: int = 200, **context) -> HTM
         company=company,
         csrf_token=_csrf(request),
         is_admin=bool(user and user["role"] == "client_admin"),
+        active=context.pop("active", active),
         **context,
     )
     return HTMLResponse(body, status_code=code)
@@ -161,9 +173,13 @@ def _check_csrf(request: Request, form) -> bool:
     return verify_csrf(settings.session_secret, _session(request), str(form.get(CSRF_FIELD, "")))
 
 
-def _seller() -> dict:
-    """Реквизиты поставщика для документов: интерфейс важнее .env, но .env — запасной."""
-    saved = supplier_store().get_settings()
+def _seller(source: Store | None = None) -> dict:
+    """Реквизиты поставщика для документов: интерфейс важнее .env, но .env — запасной.
+
+    source нужен API 1С: там база выбирается заголовком X-Tenant, а не кукой
+    браузера — иначе письмо об отгрузке уходило бы от имени другого поставщика.
+    """
+    saved = (source or supplier_store()).get_settings()
     defaults = {
         "company_name": settings.company_name,
         "company_inn": settings.company_inn,
@@ -585,31 +601,38 @@ def _catalog(company_id: str, query: str = "") -> list[dict]:
 
 
 @router.get("/catalog", response_class=HTMLResponse)
-def catalog(request: Request, q: str = "", page: int = 1, flash: str = ""):
+def catalog(request: Request, q: str = "", page: str = "1", flash: str = ""):
     user = _user(request)
     if user is None:
         return _login_redirect(request)
     company = _company(request, user)
-    found = _catalog(company["id"], q)
+    query = (q or "").strip()[:100]
+    found = _catalog(company["id"], query)
     per_page = 50
     try:
-        page_number = max(1, min(int(page or 1), 1000))
+        requested_page = max(1, min(int(page or 1), 1000))
     except (TypeError, ValueError):
-        page_number = 1
+        requested_page = 1
+    pages = max(1, (len(found) + per_page - 1) // per_page)
+    # Страница за концом списка — это не «ничего не найдено»: показываем
+    # последнюю и говорим об этом, иначе клиент думает, что каталог пуст.
+    page_number = min(requested_page, pages)
     start = (page_number - 1) * per_page
     items = found[start : start + per_page]
-    cart_count = sum(item["qty"] for item in cabinet_store().cart_items(user["id"]))
+    cart_positions = len(cabinet_store().cart_items(user["id"]))
     return _page(
         request,
         "cabinet/catalog.html",
         user=user,
         company=company,
         items=items,
-        query=q.strip(),
+        query=query,
         flash=flash[:200],
-        cart_count=cart_count,
+        cart_count=cart_positions,
         total=len(found),
         page_number=page_number,
+        requested_page=requested_page,
+        page_clamped=requested_page > pages and bool(found),
         has_next=start + per_page < len(found),
     )
 
@@ -724,7 +747,14 @@ async def cart_add(request: Request):
     form = await request.form()
     if not _check_csrf(request, form):
         return PlainTextResponse("csrf failed", status_code=403)
-    sku = str(form.get("sku", ""))
+    sku = str(form.get("sku", "")).strip()[:200]
+    if not sku or not any(item.sku == sku for item in supplier_store().price_items()):
+        # Артикул из формы — не доверенные данные: в корзину попадает только
+        # позиция из прайса, иначе она «висит» до открытия корзины.
+        return RedirectResponse(
+            f"/cabinet/cart?error={quote('такой позиции нет в прайсе')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     qty = _qty_int(form.get("qty", "1"), default=0)
     cabinet = cabinet_store()
     pack = int(cabinet.pack_map().get(sku, 1) or 1)
@@ -746,8 +776,18 @@ async def cart_qty(request: Request):
     form = await request.form()
     if not _check_csrf(request, form):
         return PlainTextResponse("csrf failed", status_code=403)
-    sku = str(form.get("sku", ""))
+    sku = str(form.get("sku", "")).strip()[:200]
+    if not sku or not any(item.sku == sku for item in supplier_store().price_items()):
+        return RedirectResponse(
+            f"/cabinet/cart?error={quote('такой позиции нет в прайсе')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     qty = _qty_int(form.get("qty", "0"), default=0)
+    if qty > 0:
+        # Кратность — правило заказа; в корзине её тоже надо держать, иначе
+        # «20» превращается в отказ на оформлении.
+        pack = int(cabinet_store().pack_map().get(sku, 1) or 1)
+        qty = max(pack, ((qty + pack - 1) // pack) * pack)
     cabinet_store().set_cart_qty(user["id"], sku, qty)
     return RedirectResponse("/cabinet/cart", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -874,8 +914,14 @@ def _rfq_from_order(
         lines=lines,
     )
     quote_id = uuid.uuid4().hex
-    store.save_quote(quote_id, rfq_id, quote)
-    store.log(rfq_id, "cabinet_order", f"client:{user['id']}", order_number)
+    try:
+        store.save_quote(quote_id, rfq_id, quote)
+        store.log(rfq_id, "cabinet_order", f"client:{user['id']}", order_number)
+    except Exception:
+        # Заявка уже вставлена, а расчёта нет: поставщик увидел бы в очереди
+        # карточку без сумм. Убираем её, чтобы не оставлять половину заказа.
+        store.delete_rfq(rfq_id)
+        raise
     return rfq_id, quote_id
 
 
@@ -897,6 +943,17 @@ async def create_order(request: Request):
     except OrderError as exc:
         return RedirectResponse(f"/cabinet/cart?error={quote(str(exc))}",
                                 status_code=status.HTTP_303_SEE_OTHER)
+    except ValidationError as exc:
+        # Сумма/ставка/количество — последний рубеж расчёта: клиент должен
+        # увидеть причину, а не 500.
+        return RedirectResponse(f"/cabinet/cart?error={quote(str(exc)[:300])}",
+                                status_code=status.HTTP_303_SEE_OTHER)
+    except Exception as exc:  # noqa: BLE001 - прайс/база могут быть недоступны
+        log.warning("заказ ЛК: расчёт не удался: %s", exc)
+        return RedirectResponse(
+            f"/cabinet/cart?error={quote('не удалось рассчитать заказ, попробуйте ещё раз')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
 
     cabinet = cabinet_store()
     # Номер «ЛК-…» выдаётся по максимуму существующих, но два одновременных
@@ -921,6 +978,12 @@ async def create_order(request: Request):
         except sqlite3.IntegrityError:
             log.warning("номер заказа %s уже занят — пробую следующий", number)
             continue
+        except Exception as exc:  # noqa: BLE001 - база может быть занята
+            log.warning("заказ ЛК: запись не удалась: %s", exc)
+            return RedirectResponse(
+                f"/cabinet/cart?error={quote('не удалось оформить заказ, попробуйте ещё раз')}",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
     if not order:
         return RedirectResponse(
             f"/cabinet/cart?error={quote('не удалось оформить заказ, попробуйте ещё раз')}",
@@ -953,13 +1016,28 @@ async def create_order(request: Request):
 
 
 @router.get("/orders", response_class=HTMLResponse)
-def orders(request: Request):
+def orders(request: Request, page: str = "1", flash: str = ""):
     user = _user(request)
     if user is None:
         return _login_redirect(request)
     company = _company(request, user)
-    return _page(request, "cabinet/orders.html", user=user, company=company,
-                 orders=cabinet_store().list_orders(company["id"]))
+    per_page = 50
+    try:
+        page_number = max(1, min(int(page or 1), 1000))
+    except (TypeError, ValueError):
+        page_number = 1
+    # +1 строка — чтобы знать, есть ли следующая, без COUNT(*).
+    rows = cabinet_store().list_orders(
+        company["id"], per_page + 1, offset=(page_number - 1) * per_page
+    )
+    has_next = len(rows) > per_page
+    return _page(
+        request, "cabinet/orders.html", user=user, company=company,
+        orders=rows[:per_page],
+        page_number=page_number,
+        has_next=has_next,
+        flash=flash[:200],
+    )
 
 
 RFQ_STATUS_LABELS = {
@@ -1012,7 +1090,7 @@ def _send_order_status_email(cabinet: CabinetStore, order: dict, new_status: str
         f"Здравствуйте!\n\n"
         f"Статус вашего заказа {order['number']} изменился: {label}.\n"
         f"Открыть заказ: {link}\n\n"
-        f"— {_seller().get('company_name')}"
+        f"— {_seller(store).get('company_name')}"
     )
     sent = 0
     for address in recipients:
@@ -1039,11 +1117,20 @@ def order_page(request: Request, order_id: str, flash: str = ""):
     if user is None:
         return _login_redirect(request)
     company = _company(request, user)
+    if not ORDER_ID_RE.fullmatch(order_id or ""):
+        return _page(request, "cabinet/orders.html", code=404, user=user, company=company,
+                     orders=[], error="заказ не найден", flash="")
     order = cabinet_store().order(order_id)
     if order is None or order["company_id"] != company["id"]:
         return _page(request, "cabinet/orders.html", code=404, user=user, company=company,
                      orders=cabinet_store().list_orders(company["id"]), error="заказ не найден",
                      flash="")
+    # Старые заказы хранят строки без единицы измерения (колонка появилась
+    # позже). Подставляем её из прайса, чтобы карточка и документы не теряли «м»/«шт».
+    units = {item.sku: item.unit for item in supplier_store().price_items()}
+    for line in order["lines"]:
+        if not line.get("unit"):
+            line["unit"] = units.get(line.get("sku", ""), "")
     # Статус заказа в ЛК и статус заявки у поставщика живут отдельно: клиенту
     # важно видеть оба, иначе «Ожидает» висит даже после отправки КП.
     rfq = None
@@ -1110,12 +1197,17 @@ def order_doc(request: Request, order_id: str, kind: str):
     if user is None:
         return _login_redirect(request)
     company = _company(request, user)
+    if not ORDER_ID_RE.fullmatch(order_id or ""):
+        return PlainTextResponse("заказ не найден", status_code=404)
     order = cabinet_store().order(order_id)
     if order is None or order["company_id"] != company["id"]:
         return PlainTextResponse("заказ не найден", status_code=404)
-    kind = kind if kind in DOC_TITLES else "invoice"
+    if kind not in DOC_TITLES:
+        # Опечатка в адресе не должна молча выдавать счёт вместо УПД.
+        return PlainTextResponse("документ не найден", status_code=404)
     seller = _seller()
     supplier = supplier_store()
+    units = {item.sku: item.unit for item in supplier.price_items()}
     # Снимок расчёта, закреплённый за заказом. У заказов, созданных до появления
     # поля, берём последний — иначе документ остался бы без итогов вовсе.
     quote = supplier.get_quote_by_id(order.get("quote_id") or "")
@@ -1166,6 +1258,7 @@ def order_doc(request: Request, order_id: str, kind: str):
                     vat = (net * rate).quantize(Decimal("0.01"))
             built.append({
                 **line,
+                "unit": line.get("unit") or (snap or {}).get("unit") or units.get(line.get("sku", ""), ""),
                 "price": net_price,
                 "amount": net,
                 "net": net,
@@ -1204,11 +1297,12 @@ def order_doc(request: Request, order_id: str, kind: str):
         total = _fmt(order["total"])
         vat_total = total - net_total
     order = {**order, "lines": lines}
-    issued = (order["created_at"] or "")[:10]
+    issued_local = date_local(order.get("created_at"))
     try:
-        valid_until = (date.fromisoformat(issued) + timedelta(days=settings.quote_valid_days)).isoformat()
+        issued_date = datetime.strptime(issued_local, "%d.%m.%Y").date()
     except ValueError:
-        valid_until = issued
+        issued_date = local_today()
+    valid_until = (issued_date + timedelta(days=settings.quote_valid_days)).strftime("%d.%m.%Y")
     body = render_template(
         "cabinet/doc.html",
         order=order,
@@ -1246,9 +1340,25 @@ def reconciliation_act(request: Request, start: str = "", end: str = ""):
     company = _company(request, user)
     if user["role"] != "client_admin":
         return PlainTextResponse("акт сверки доступен администратору компании", status_code=403)
-    today = date.today()
-    period_start = (start or f"{today.year}-01-01")[:10]
-    period_end = (end or today.isoformat())[:10]
+    today = local_today()
+
+    def parse_period(value: str, fallback: date) -> date:
+        text = (value or "").strip()[:10]
+        if not text:
+            return fallback
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            return fallback
+
+    period_start_date = parse_period(start, date(today.year, 1, 1))
+    period_end_date = parse_period(end, today)
+    note = ""
+    if period_start_date > period_end_date:
+        period_start_date, period_end_date = period_end_date, period_start_date
+        note = "даты переставлены: начало периода было позже конца"
+    period_start = period_start_date.isoformat()
+    period_end = period_end_date.isoformat()
     all_orders = cabinet_store().orders_between(company["id"], period_start, period_end)
     # Отменённые заказы в сверку не идут: это не оборот, а отмена.
     cancelled = [order for order in all_orders if order["status"] == "cancelled"]
@@ -1263,6 +1373,7 @@ def reconciliation_act(request: Request, start: str = "", end: str = ""):
         turnover=turnover,
         period_start=period_start,
         period_end=period_end,
+        note=note,
         excluded=len(cancelled),
         balance=_fmt(company.get("balance")),
         debt=_fmt(company.get("debt")),
@@ -1281,6 +1392,8 @@ async def repeat_order(request: Request, order_id: str):
     if not _check_csrf(request, form):
         return PlainTextResponse("csrf failed", status_code=403)
     company = _company(request, user)
+    if not ORDER_ID_RE.fullmatch(order_id or ""):
+        return RedirectResponse("/cabinet/orders", status_code=status.HTTP_303_SEE_OTHER)
     order = cabinet_store().order(order_id)
     if order is None or order["company_id"] != company["id"]:
         return RedirectResponse("/cabinet/orders", status_code=status.HTTP_303_SEE_OTHER)
@@ -1416,7 +1529,7 @@ async def api_settlements(request: Request):
         payload = await request.json()
     except Exception:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": "нужен JSON"}, status_code=422)
-    company_id = str(payload.get("company_id", ""))
+    company_id = str(payload.get("company_id", ""))[:64]
     if not company_id:
         return JSONResponse({"ok": False, "error": "нужен company_id"}, status_code=422)
     path = _api_tenant_path(request)
@@ -1426,11 +1539,23 @@ async def api_settlements(request: Request):
     store.init_schema()
     if store.company(company_id) is None:
         return JSONResponse({"ok": False, "error": "компания не найдена"}, status_code=404)
-    store.update_finance(
-        company_id,
-        balance=payload.get("balance"),
-        credit_limit=payload.get("credit_limit"),
-        debt=payload.get("debt"),
-        status=payload.get("status"),
-    )
-    return JSONResponse({"ok": True})
+
+    # Финансы из 1С — деньги: «много», NaN и бесконечность не должны тихо
+    # превращаться в 0 (раньше _number() делал именно это).
+    values: dict[str, str] = {}
+    for key in ("balance", "credit_limit", "debt"):
+        if key not in payload or payload[key] is None:
+            continue
+        try:
+            values[key] = str(money(payload[key]))
+        except ValidationError:
+            return JSONResponse(
+                {"ok": False, "error": f"{key}: нужно число"}, status_code=422
+            )
+    status = payload.get("status")
+    if status is not None and status not in ("active", "blocked"):
+        return JSONResponse(
+            {"ok": False, "error": "status: active или blocked"}, status_code=422
+        )
+    store.update_finance(company_id, status=status, **values)
+    return JSONResponse({"ok": True, **values})

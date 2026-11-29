@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Акт сверки · {{ company.name }}</title>
 <style>
   body { font: 13px/1.45 "Segoe UI", Arial, sans-serif; color:#111827; margin: 28px; }
@@ -23,6 +24,7 @@
   .period input { padding:5px 7px; border:1px solid #d1d5db; border-radius:6px; }
   .period button { padding:6px 12px; border:1px solid #d1d5db; border-radius:6px; background:#fff; cursor:pointer; }
   @media print { body { margin: 10mm; } .period { display:none; } }
+  @media (max-width: 760px) { body { margin: 10px; } .row { flex-direction: column; } table { font-size: 11px; } }
 </style>
 </head>
 <body>
@@ -39,6 +41,7 @@
     </div>
   </div>
 
+  {% if note %}<div class="note">{{ note }}</div>{% endif %}
   <form method="get" action="/cabinet/documents/act" class="period">
     <label>С даты<input type="date" name="start" value="{{ period_start }}"></label>
     <label>По дату<input type="date" name="end" value="{{ period_end }}"></label>

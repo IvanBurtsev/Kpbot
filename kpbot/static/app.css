@@ -1328,6 +1328,9 @@ tr.needs-attention td {
 .qty-input { width: 5rem; padding: .35rem .4rem; }
 .cabinet-add { display: flex; gap: .35rem; justify-content: flex-end; align-items: center; }
 .cabinet-totals { margin: 1rem 0; display: flex; flex-direction: column; gap: .25rem; align-items: flex-end; }
+/* Подпись и сумма в одной строке: без gap они слипались в «Итого2 967,04». */
+.cabinet-totals > div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
+.cabinet-totals .total { gap: 14px; }
 .cabinet-totals .total { font-size: 1.2rem; }
 .money-debt { color: #b91c1c; }
 .badge.order-pending { background: #fef3c7; color: #92400e; }
@@ -1340,6 +1343,11 @@ tr.needs-attention td {
   .cabinet-add { justify-content: stretch; }
   .cabinet-add .qty-input { flex: 1; }
   .cabinet-totals { align-items: stretch; }
+  .cabinet-totals > div { justify-content: space-between; }
+  /* В шапке кабинета название компании и роль занимают всю строку и
+     выталкивают «Выйти» за экран. На телефоне они не нужны: компания
+     видна на главной, роль — в подписи под ней. */
+  .cabinet-nav .badge, .cabinet-nav .muted.small { display: none; }
 }
 /* ========== МОБИЛЬНЫЕ ИСПРАВЛЕНИЯ 27.11.2026 ========== */
 

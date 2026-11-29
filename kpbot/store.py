@@ -478,6 +478,17 @@ class Store:
             conn.execute("DELETE FROM rfq_lines WHERE rfq_id = ?", (rfq_id,))
             self._insert_lines(conn, rfq_id, lines)
 
+    def delete_rfq(self, rfq_id: str) -> None:
+        """Удаляет заявку со строками, снимками и журналом.
+
+        Нужно для отката: заказ из кабинета сначала создаёт заявку, потом
+        снимок расчёта. Если снимок не сохранился, «сиротская» заявка без
+        расчёта осталась бы в очереди поставщика, и клиент о ней не знал бы.
+        """
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM outbox WHERE rfq_id = ?", (rfq_id,))
+            conn.execute("DELETE FROM rfqs WHERE id = ?", (rfq_id,))
+
     def get_rfq(self, rfq_id: str) -> dict | None:
         with closing(self._connect()) as conn:
             head = conn.execute("SELECT * FROM rfqs WHERE id = ?", (rfq_id,)).fetchone()

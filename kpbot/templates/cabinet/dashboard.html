@@ -9,19 +9,19 @@
   <div class="stats">
     <div class="stat">
       <div class="label">Баланс</div>
-      <div class="value">{{ "%.2f"|format(balance) }} <small>₽</small></div>
+      <div class="value">{{ balance|rub }} <small>₽</small></div>
     </div>
     <div class="stat">
       <div class="label">Кредитный лимит</div>
-      <div class="value">{{ "%.2f"|format(credit) }} <small>₽</small></div>
+      <div class="value">{{ credit|rub }} <small>₽</small></div>
     </div>
     <div class="stat">
       <div class="label">Долг</div>
-      <div class="value {{ 'money-debt' if debt > 0 else '' }}">{{ "%.2f"|format(debt) }} <small>₽</small></div>
+      <div class="value {{ 'money-debt' if debt > 0 else '' }}">{{ debt|rub }} <small>₽</small></div>
     </div>
     <div class="stat">
       <div class="label">Доступно</div>
-      <div class="value">{{ "%.2f"|format(available) }} <small>₽</small></div>
+      <div class="value">{{ available|rub }} <small>₽</small></div>
       <div class="muted small">статус: {{ "активен" if company.status == "active" else "заблокирован" }}</div>
     </div>
   </div>
@@ -54,7 +54,7 @@
         <td data-label="Номер"><a href="/cabinet/orders/{{ order.id }}">{{ order.number }}</a></td>
         <td data-label="Дата" class="small muted">{{ order.created_at|dt_ru }}</td>
         <td data-label="Статус"><span class="badge order-{{ order.status }}">{{ order.status_label }}</span></td>
-        <td data-label="Сумма" class="num">{{ "%.2f"|format(order.total|float) }} ₽</td>
+        <td data-label="Сумма" class="num">{{ order.total|rub }} ₽</td>
         <td><a class="mini" href="/cabinet/orders/{{ order.id }}">Открыть</a></td>
       </tr>
       {% endfor %}

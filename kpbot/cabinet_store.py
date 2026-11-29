@@ -21,6 +21,43 @@ from pathlib import Path
 
 from .users import check_role, hash_password, verify_password
 
+
+def local_today():
+    """Сегодняшняя дата по часовому поясу интерфейса (МСК), а не по UTC.
+
+    Номер заказа «ЛК-ГГГГММДД-NNN» и акт сверки — документы для человека:
+    вечерний заказ по UTC не должен попадать во вчерашний день.
+    """
+    from .config import settings
+
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo(settings.timezone or "Europe/Moscow")).date()
+    except Exception:  # noqa: BLE001 - нет tzdata/опечатка: UTC лучше падения
+        return datetime.now(timezone.utc).date()
+
+
+def local_date(value: object) -> str:
+    """Дата ISO-времени из базы по часовому поясу интерфейса: «2026-11-29»."""
+    text = str(value or "")
+    if not text:
+        return ""
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text[:10]
+    if parsed.tzinfo is None:
+        return parsed.date().isoformat()
+    try:
+        from zoneinfo import ZoneInfo
+
+        from .config import settings
+
+        return parsed.astimezone(ZoneInfo(settings.timezone or "Europe/Moscow")).date().isoformat()
+    except Exception:  # noqa: BLE001
+        return parsed.astimezone(timezone.utc).date().isoformat()
+
 CLIENT_ROLES = ("client_admin", "client_manager")
 ORDER_STATUSES = ("pending", "processing", "shipped", "cancelled")
 ORDER_STATUS_LABELS = {
@@ -118,6 +155,7 @@ CREATE TABLE IF NOT EXISTS cabinet_order_lines(
     order_id TEXT NOT NULL,
     sku      TEXT NOT NULL,
     name     TEXT NOT NULL,
+    unit     TEXT NOT NULL DEFAULT '',
     qty      INTEGER NOT NULL,
     price    TEXT NOT NULL,
     amount   TEXT NOT NULL,
@@ -162,6 +200,14 @@ class CabinetStore:
                 pass
             try:
                 conn.execute("ALTER TABLE cabinet_orders ADD COLUMN quote_id TEXT")
+            except sqlite3.OperationalError:
+                pass
+            # единица измерения нужна в счёте/УПД: без неё документ формально
+            # неполный, а старая схема её не хранила
+            try:
+                conn.execute(
+                    "ALTER TABLE cabinet_order_lines ADD COLUMN unit TEXT NOT NULL DEFAULT ''"
+                )
             except sqlite3.OperationalError:
                 pass
 
@@ -519,9 +565,10 @@ class CabinetStore:
         """Следующий номер «ЛК-ГГГГММДД-NNN».
 
         Считаем по максимальному уже выданному, а не по COUNT(*): удаление
-        заказа не должно приводить к повторной выдаче его номера.
+        заказа не должно приводить к повторной выдаче его номера. Дата в номере
+        — по часовому поясу интерфейса, иначе вечерний заказ получал вчерашнюю.
         """
-        day = datetime.now(timezone.utc).strftime("%Y%m%d")
+        day = local_today().strftime("%Y%m%d")
         prefix = f"ЛК-{day}-"
         with closing(self._connect()) as conn:
             rows = conn.execute(
@@ -556,10 +603,18 @@ class CabinetStore:
                 (order_id, company_id, created_by, number, comment, total, rfq_id, quote_id, now, now),
             )
             conn.executemany(
-                "INSERT INTO cabinet_order_lines(order_id, sku, name, qty, price, amount)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO cabinet_order_lines(order_id, sku, name, unit, qty, price, amount)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [
-                    (order_id, line["sku"], line["name"], line["qty"], line["price"], line["amount"])
+                    (
+                        order_id,
+                        line["sku"],
+                        line["name"],
+                        str(line.get("unit") or "")[:40],
+                        line["qty"],
+                        line["price"],
+                        line["amount"],
+                    )
                     for line in lines
                 ],
             )
@@ -591,7 +646,7 @@ class CabinetStore:
             if row is None:
                 return None
             lines = conn.execute(
-                "SELECT sku, name, qty, price, amount FROM cabinet_order_lines"
+                "SELECT sku, name, unit, qty, price, amount FROM cabinet_order_lines"
                 " WHERE order_id = ? ORDER BY rowid",
                 (order_id,),
             ).fetchall()
@@ -600,13 +655,18 @@ class CabinetStore:
         order["status_label"] = ORDER_STATUS_LABELS.get(order["status"], order["status"])
         return order
 
-    def list_orders(self, company_id: str, limit: int = 100) -> list[dict]:
+    def list_orders(self, company_id: str, limit: int = 100, offset: int = 0) -> list[dict]:
+        """Заказы компании, новые первыми. offset — для страниц истории."""
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT o.*, (SELECT COUNT(*) FROM cabinet_order_lines l WHERE l.order_id = o.id)"
                 " AS line_count FROM cabinet_orders o WHERE o.company_id = ?"
-                " ORDER BY o.created_at DESC LIMIT ?",
-                (company_id, max(1, min(int(limit), 500))),
+                " ORDER BY o.created_at DESC, o.id DESC LIMIT ? OFFSET ?",
+                (
+                    company_id,
+                    max(1, min(int(limit), 500)),
+                    max(0, int(offset)),
+                ),
             ).fetchall()
         result = []
         for row in rows:
@@ -639,19 +699,28 @@ class CabinetStore:
 
         Акт сверки считался по списку из 500 последних заказов, и у активного
         клиента «Оборот за период» молча занижался. Здесь период выбирает SQL.
+
+        Дата заказа в акте — по часовому поясу интерфейса: `created_at` хранится
+        в UTC, и вечерний заказ по UTC попадал бы во вчерашний день. Поэтому
+        фильтр по дате делается после перевода в местную дату, а не `substr`.
         """
+        start = (start or "")[:10]
+        end = (end or "")[:10]
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT * FROM cabinet_orders"
-                " WHERE company_id = ? AND substr(created_at, 1, 10) BETWEEN ? AND ?"
-                " ORDER BY created_at LIMIT ?",
-                (company_id, start[:10], end[:10], max(1, min(int(limit), 100_000))),
+                "SELECT * FROM cabinet_orders WHERE company_id = ? ORDER BY created_at",
+                (company_id,),
             ).fetchall()
         result = []
         for row in rows:
+            day = local_date(row["created_at"])
+            if day and start and end and not (start <= day <= end):
+                continue
             item = dict(row)
             item["status_label"] = ORDER_STATUS_LABELS.get(item["status"], item["status"])
             result.append(item)
+            if len(result) >= max(1, min(int(limit), 100_000)):
+                break
         return result
 
     def update_status(self, order_id: str, status: str) -> None:

@@ -141,7 +141,7 @@ class InclusiveDeliveryOrderTest(CabinetBase):
         cart = self.client.get("/cabinet/cart")
         self.assertEqual(cart.status_code, 200)
         self.assertIn("Сумма с НДС по товарам", cart.text)
-        self.assertIn("1220.00", cart.text)
+        self.assertIn("1 220,00", cart.text)
         response = self.client.post("/cabinet/orders", data={"csrf_token": self.csrf})
         self.assertEqual(response.status_code, 303)
         order_id = response.headers["location"].split("/orders/")[1].split("?")[0]

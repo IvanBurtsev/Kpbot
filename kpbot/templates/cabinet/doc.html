@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ title }} {{ order.number }}</title>
 <style>
   body { font: 13px/1.45 "Segoe UI", Arial, sans-serif; color:#111827; margin: 28px; }
@@ -23,7 +24,15 @@
   .sign { margin-top:36px; display:flex; justify-content:space-between; gap:32px; }
   .sign > div { flex:1; }
   .sign .line { display:block; border-bottom:1px solid #9ca3af; height:22px; margin-bottom:4px; }
+  .table-scroll { overflow-x: auto; }
   @media print { body { margin: 10mm; } }
+  @media (max-width: 760px) {
+    body { margin: 10px; }
+    .row { flex-direction: column; }
+    table { font-size: 10px; }
+    th, td { padding: 3px; }
+    .table-scroll table { min-width: 680px; }
+  }
 </style>
 </head>
 <body>
@@ -62,6 +71,7 @@
   </p>
 
   {% if kind == "upd" %}
+  <div class="table-scroll">
   <table>
     <thead>
       <tr>
@@ -95,6 +105,7 @@
       </tr>
     </tfoot>
   </table>
+  </div>
   <div class="total">Всего к оплате: {{ total|rub }} ₽</div>
   {% else %}
   <table>

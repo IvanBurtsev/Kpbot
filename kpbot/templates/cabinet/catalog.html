@@ -4,8 +4,10 @@
 <section class="card">
   <h1>Каталог</h1>
   <p class="muted small">Цены и остатки — от поставщика. Персональные цены отмечены.
-    В корзине {{ cart_count }} шт.</p>
+    Позиций в корзине: {{ cart_count }}.</p>
   {% if flash %}<p class="ok">{{ flash }}</p>{% endif %}
+  {% if page_clamped %}<p class="small warn">Страница {{ requested_page }} — за концом каталога,
+    показана последняя.</p>{% endif %}
 
   <form method="get" action="/cabinet/catalog" class="row">
     <input type="search" name="q" value="{{ query }}" placeholder="поиск по названию или артикулу">
@@ -35,12 +37,12 @@
           <div class="muted small"><code>{{ item.sku }}</code> · {{ item.unit }}</div>
         </td>
         <td data-label="Цена" class="num">
-          {{ "%.2f"|format(item.price) }} ₽
+          {{ item.price|rub }} ₽
           {% if item.personal %}<div><span class="badge s-approved">ваша цена</span></div>{% endif %}
         </td>
         <td data-label="Остаток" class="num">
           {% if item.available is none %}<span class="muted">нет данных</span>
-          {% elif item.available > 0 %}{{ "%g"|format(item.available) }} {{ item.unit }}
+          {% elif item.available > 0 %}{{ item.available|qty }} {{ item.unit }}
           {% else %}<span class="warn">нет</span>{% endif %}
         </td>
         <td data-label="Кратность" class="num">{{ item.pack }} {{ item.unit }}</td>
