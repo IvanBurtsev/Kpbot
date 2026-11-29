@@ -1,0 +1,292 @@
+# HANDOVER_NEXT: продолжение доведения kpbot до продакшена
+
+**Дата передачи:** 29.11.2026 · **Коммит:** `1f924b4` · **Ветка:** `main` ·
+**Сервер:** `45.152.202.114`, `/opt/kpbot`, health ok · **Тесты:** 773 OK
+локально и на сервере · **Тесты-файл:** `tests/`
+
+Это ТЗ следующей смены. Читать вместе с [HANDOVER.md](HANDOVER.md) версии 2
+(общий контракт), [PROJECT_STATUS.md](PROJECT_STATUS.md) (что сделано),
+[ROADMAP.md](ROADMAP.md) и [audits/BUGS.md](audits/BUGS.md) (реестр дефектов).
+
+---
+
+## 1. Где мы сейчас
+
+Этапы 0–7 закрыты по стоп-точкам, этап 8 (приёмка «как часы») — **начат, не
+закрыт**. Репозиторий, GitHub и сервер на одном коммите `1f924b4`; рабочее
+дерево чистое; `systemctl is-active kpbot` — `active`; health
+`{"status":"ok","version":"0.2.1"}`; `doctor` — 0 ошибок, 1 осознанное
+предупреждение (см. §7).
+
+Что закрыто и чем доказано:
+
+| Этап | Итог | Доказательство |
+|---|---|---|
+| 0. Стенд и инструменты | `pass.py`, HTTP-матрица, `BUGS.md`, объём, дрилл | [AUDIT_STAGE0](audits/AUDIT_STAGE0_2026-11-29.md): 204 ячейки, 0 провалов; 10 000 позиций — 315 мс, поиск 201 мс |
+| 1. Ядро «Заявки» | загрузка файла, карточка, КП, одобрение, отказ | `pass.py --scenario demo` — 7 шагов; `tests/test_upload_formats.py` |
+| 2. Прайс/Подключение/Клиенты | мастер, ключ один раз, вход в базу и назад | `--scenario setup` (2), `--scenario ops` (7) |
+| 3. Админка/реквизиты | 7 вкладок, НДС 20/22, логотипы, PDF-кэш | `--scenario admin` (16); `test_cabinet_r3.py::test_pdf_cache…` |
+| 4. Кабинет | каталог → заказ → счёт/КП/УПД/акт → повтор | `--scenario cabinet` (10) |
+| 5. Отчёт | периоды 1/7/30/365, МСК, сверка со `/ui/stats` | `tests/test_report_periods.py` |
+| 6. API/1С | контракт API, сообщения 1С | `tests/test_api_contract.py`, `test_one_c_ui_messages.py`; живая 1С читается |
+| 7. Эксплуатация | деплой, бэкап/restore, таймеры, журнал, doctor | [AUDIT_OPS](audits/AUDIT_OPS_2026-11-29.md); B-011 закрыт |
+
+Инструменты, которые уже есть и которыми надо пользоваться:
+
+```powershell
+python -m unittest discover -s tests                       # 773 OK
+python scripts/check_docs_links.py                         # 0 сломано
+python scripts/e2e/pass.py --url … --scenario matrix|demo|setup|ops|admin|cabinet|all
+python scripts/doctor.py
+python scripts/smoke.py --url … --email … --password … --api-key …
+python -m kpbot.cli backup --all --keep 14
+python -m kpbot.cli restore --file … --yes
+```
+
+`pass.py` берёт пароли из аргументов или `KPBOT_E2E_<РОЛЬ>_EMAIL/PASSWORD`.
+
+---
+
+## 2. Что осталось: этап 8
+
+### 2.1. Полный браузерный прогон `--scenario all`
+
+Последний прогон на чистом стенде дал **181 проверенную ячейку, 1 провал,
+8 пропусков**, при этом все сценарии (demo/setup/ops/admin/cabinet) — зелёные.
+Провал не продуктовый: на свежей копии базы нет пользователя
+`manager@test.local`, поэтому вход менеджера не выполнился. Пропуски — не было
+заказа ЛК для матрицы (`cabinet-order*`).
+
+Что сделать: поднять стенд по §3 (обязательно создать **manager** и **заказ**),
+прогнать:
+
+```powershell
+python scripts/e2e/pass.py --url http://127.0.0.1:8010 `
+  --admin-email admin@test.local --admin-password '…' `
+  --manager-email manager@test.local --manager-password '…' `
+  --client-admin-email director@garant-stroy.example --client-admin-password '…' `
+  --client-manager-email zakupki@garant-stroy.example --client-manager-password '…' `
+  --scenario all --out .tmp/e2e
+```
+
+Ожидание: **0 провалов, 0 пропусков**, скриншоты 1500/390 на каждую ячейку.
+Если снова пропуски `cabinet-order` — заказ не создан: см. §3, шаг 5.
+
+### 2.2. DEMO.md за 10 минут
+
+Пройти [DEMO.md](DEMO.md) на стенде, замерить время. Сценарии уже проходят
+путь, но человеческое демо не измерялось. Каждая заминка — дефект
+документации/интерфейса, в `BUGS.md` (S2 минимум).
+
+### 2.3. Передача копии человеку со стороны (§14)
+
+Автоматическая часть уже проверена: `git archive HEAD` в чистый каталог,
+пустая база, `serve` — `smoke 8/8`, `/ui` пустая, мастер пишет «Не всё
+готово», прайс 0 позиций. Осталось: дать копию **человеку**, который по
+README/DEPLOY поднимет её без подсказок и пройдёт DEMO.md. Каждая подсказка —
+дефект документации.
+
+### 2.4. Инцидент-дрилл — уже проведён, осталось записать в DEPLOY
+
+Проведено на проде 29.11.2026:
+
+* «сервис остановлен» → `deploy.sh` → health вернулся за **6 секунд**;
+* «заведомо ломающая сборка» (правка `kpbot/web.py` в рабочем дереве) →
+  `deploy.sh` вернул `1f924b4`, health вернулся за **8 секунд**, дерево чистое.
+
+Памятку «если прод не отвечает» добавить в [DEPLOY.md](DEPLOY.md) разделом 9:
+команды `systemctl is-active`, `curl /healthz`, `journalctl -p err`,
+`deploy.sh`, `restore`, таймеры. Готовый текст был в этой сессии, но не
+закоммичен — восстановить по этому абзацу.
+
+### 2.5. Сдаточный отчёт
+
+Создать `docs/audits/AUDIT_DELIVERY_2026-11-29.md`:
+
+1. что проверено (экраны, роли, сценарии) и чем (тесты, `pass.py`, CDP, объём);
+2. дефекты: найдено / исправлено / осталось, ID из `BUGS.md`;
+3. готовность по 15 критериям §2 ТЗ — «да/нет» с доказательством.
+
+Обновить `PROJECT_STATUS.md`, `ROADMAP.md`, `HANDOVER.md` (этап 8), `BUGS.md`.
+
+---
+
+## 3. Как поднять стенд для приёмки (Windows, локально)
+
+```powershell
+cd C:\WORK\777
+Remove-Item .tmp\live -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force .tmp\live\data\out | Out-Null
+
+# 1) копия боевой базы и реестра клиентов
+python -c "import sqlite3; s=sqlite3.connect(r'data/kpbot.sqlite3'); t=sqlite3.connect(r'.tmp/live/data/kpbot.sqlite3'); s.backup(t); t.close(); s.close()"
+python -c "import sqlite3; s=sqlite3.connect(r'data/tenants.sqlite3'); t=sqlite3.connect(r'.tmp/live/data/tenants.sqlite3'); s.backup(t); t.close(); s.close(); c=sqlite3.connect(r'.tmp/live/data/tenants.sqlite3'); c.execute('update tenants set db_path=? where id=?', (r'C:\WORK\777\.tmp\live\data\kpbot.sqlite3','default')); c.execute('delete from tenants where id != ?', ('default',)); c.commit()"
+
+# 2) документы КП и образцы писем
+Copy-Item data\out\* .tmp\live\data\out -Force
+Copy-Item data\samples -Destination .tmp\live\data\samples -Recurse -Force
+
+# 3) пользователи стенда (В БОЕВОЙ БАЗЕ ИХ НЕТ)
+$env:KPBOT_DATA_DIR='C:\WORK\777\.tmp\live\data'
+$env:KPBOT_LLM_ENABLED='false'; $env:KPBOT_SMTP_ENABLED='false'
+python -m kpbot.cli user-add --email admin@test.local --password 'TestAdmin2026!' --role admin --name 'Администратор стенда'
+python -m kpbot.cli user-add --email manager@test.local --password 'TestManager2026!' --role manager --name 'Менеджер стенда'
+
+# 4) демо-клиент кабинета (создаёт компанию, двух пользователей, цены, остатки)
+python -m kpbot.cli cabinet-demo
+
+# 5) заказ ЛК для матрицы (иначе cabinet-order* пропустятся)
+#    взять компанию/пользователя и первые две позиции прайса, создать заказ:
+python - <<'PY'   # в PowerShell heredoc не работает — сохранить как .tmp\make_order.py
+PY
+```
+
+Скрипт заказа (сохранить в `.tmp\make_order.py` и запустить с тем же
+`KPBOT_DATA_DIR`):
+
+```python
+import sys; sys.path.insert(0, r"C:\WORK\777")
+from decimal import Decimal
+from kpbot.cabinet_store import CabinetStore
+from kpbot.config import settings
+from kpbot.store import Store
+
+cabinet = CabinetStore(settings.db_path)
+company = cabinet.list_companies()[0]
+user = next(u for u in cabinet.list_users(company["id"]) if u["role"] == "client_admin")
+items = Store(settings.db_path).price_items()[:2]
+lines, total = [], Decimal("0")
+for item in items:
+    amount = (item.price * 10).quantize(Decimal("0.01"))
+    total += amount
+    lines.append({"sku": item.sku, "name": item.name, "unit": item.unit,
+                  "qty": 10, "price": str(item.price), "amount": str(amount)})
+order = cabinet.create_order(company_id=company["id"], created_by=user["id"],
+    number=cabinet.next_number(), comment="Заказ для приёмки",
+    total=str(total), lines=lines)
+print("order", order["id"], order["number"], total)
+```
+
+Запуск сервиса:
+
+```powershell
+$env:KPBOT_DATA_DIR='C:\WORK\777\.tmp\live\data'
+$env:KPBOT_TENANTS_DIR='C:\WORK\777\.tmp\live\data\tenants'
+$env:KPBOT_LLM_ENABLED='false'; $env:KPBOT_TELEGRAM_ENABLED='false'
+$env:KPBOT_MAX_ENABLED='false'; $env:KPBOT_SMTP_ENABLED='false'
+$env:KPBOT_PDF_ENABLED='false'; $env:KPBOT_IMAP_USER=''; $env:KPBOT_IMAP_PASSWORD=''
+$env:KPBOT_OAUTH_CLIENT_ID=''; $env:KPBOT_OAUTH_CLIENT_SECRET=''
+$env:KPBOT_PUBLIC_BASE_URL='http://127.0.0.1:8010'
+python -m kpbot.cli serve --port 8010
+```
+
+Пароли стенда: `admin@test.local / TestAdmin2026!`,
+`manager@test.local / TestManager2026!`,
+`director@garant-stroy.example / client-admin-1`,
+`zakupki@garant-stroy.example / client-manager-1` — **только для стенда**,
+в git не попадают.
+
+После проверок: остановить сервис, удалить `.tmp/live` (копия с данными) и
+`.tmp/e2e` после того, как отчёт сохранён.
+
+---
+
+## 4. Готовность по 15 критериям §2 ТЗ: текущая оценка
+
+| # | Критерий | Статус | Чем доказано / что осталось |
+|---|---|---|---|
+| 1 | Нет 500 и пустых страниц | да | матрица + сценарии; 500 не встречено |
+| 2 | Роль под собой 200, чужая 403 | да | `test_pages_matrix.py` (43 GET × 5 ролей) |
+| 3 | Нет мёртвых кнопок | частично | сценарии проверяют ключевые действия; полный обход действий не автоматизирован |
+| 4 | Плохие пути объясняются | да | тесты загрузки/1С/ролей; сценарий «битый сброс» |
+| 5 | Внешние каналы честно выключены | да | `setup`, `demo`: «отправка выключена», «1С не настроена» |
+| 6 | Деньги и даты одинаковы | да | `test_math_invariants`, счета/КП/УПД в сценарии |
+| 7 | Повторные действия безопасны | да | дубль письма, двойной клик, B-011 (повтор Mark-Seen) |
+| 8 | 390 px без прокрутки | да | 204 ячейки × 390 px |
+| 9 | 0 ошибок консоли | да | `pass.py` собирает console/CSP |
+| 10 | 0 ERROR/Traceback в журнале | да, после B-011 | перепроверить `journalctl` за прогон демо |
+| 11 | BUGS: S1/S2 = 0 | да | `BUGS.md`: S1 нет, S2 закрыты, B-010 S3 закрыт |
+| 12 | Объёмные данные | да | 10 000 позиций: 315 мс, поиск 201 мс |
+| 13 | Бэкап/восстановление, откат | да | 5→0→5; инцидент-дрилл 6 с / 8 с; памятка — дописать в DEPLOY |
+| 14 | Копию поднимает человек со стороны | частично | автоматически: чистый `git archive`, пустая база, smoke 8/8; человек ещё не проверял |
+| 15 | Документация = поведение, ссылки живые | да | `check_docs_links.py`: 51 файл, 0 сломано |
+
+Главное, что мешает поставить «готово»: п. 3 (полнота действий), п. 14
+(живая передача человеку) и отсутствие сдаточного отчёта.
+
+---
+
+## 5. Внешние ограничения (не код)
+
+* **1С:** учебная база без `НДС22` (есть `НДС20/10`). Счёт на 22 % отклоняется,
+  ставка не понижается. Нужна актуальная конфигурация; до неё 1С-приёмка
+  условна. `1c-stock` — «регистр/документы не найдены», это честный отказ.
+* **Rambler IMAP:** `Invalid login or password` — нужен пароль приложения или
+  включение IMAP. Gmail IMAP с обычным паролем — `Application-specific
+  password required`; рабочий путь — OAuth (настроен на сервере).
+* **`KPBOT_SECRET_KEY`:** не задан отдельно, используется секрет сессии.
+  Смена отдельного ключа сделает сохранённые пароли ящиков нечитаемыми; нужен
+  конвертер шифротекста в окно ротации. Пока это предупреждение `doctor`.
+* **Один процесс + SQLite:** несколько воркеров без Postgres/Redis не
+  запускать.
+* **Юридика 152-ФЗ** и сервер за границей — вне кода, решение владельца.
+
+---
+
+## 6. Правила смены (не нарушать)
+
+1. Секреты — только `.env` на сервере/локально, в git их нет. Пароли из этой
+   сессии в репозиторий не записывать.
+2. Работать только на копии базы в `.tmp/`; копию с данными после аудита
+   удалять.
+3. Смена заканчивается зелёным репозиторием: 773+ теста, 0 сломанных ссылок,
+   smoke 8/8, health ok, выкат.
+4. Не переписывать историю git; старый пароль 1С обезврежен сменой пароля.
+5. Не добавлять функции вне `ROADMAP.md`; не менять мобильные CSS-правила без
+   решения владельца.
+6. Один коммит — одна логическая правка, сообщение «что было не так».
+7. После изменений: полный прогон тестов, `pass.py` по затронутым страницам,
+   `check_docs_links.py`, `smoke.py`, коммит → push → `deploy.sh`.
+
+---
+
+## 7. Приёмка смены (быстрая)
+
+```powershell
+cd C:\WORK\777
+git status && git log -1 --oneline
+google-chrome --version   # или системный Chrome
+python -m unittest discover -s tests        # 773 OK
+python scripts/check_docs_links.py          # 0 сломано
+```
+
+На сервере (plink, отпечаток `SHA256:JmwEkbK545up0qybtbYbD7pfObDB0rsBWbtDaIQnXB4`):
+
+```bash
+cd /opt/kpbot && git log -1 --oneline
+systemctl is-active kpbot
+curl -fsS http://127.0.0.1:8100/healthz
+systemctl list-timers 'kpbot*' --no-pager
+journalctl -u kpbot --since '24 hours ago' -p err --no-pager | tail
+.venv/bin/python scripts/doctor.py
+```
+
+Ожидание: local = origin/main = сервер = `1f924b4`; дерево чистое; 4 таймера;
+health ok; doctor 0 ошибок / 1 предупреждение. Сервер: root по паролю, файл с
+паролем после работы удалять.
+
+---
+
+## 8. Первые шаги следующей смены
+
+1. Принять смену по §7.
+2. Поднять стенд по §3 (не забыть manager и заказ).
+3. `pass.py --scenario all` — добиться 0 провалов / 0 пропусков.
+4. Пройти DEMO.md, замерить 10 минут.
+5. Дописать в DEPLOY.md памятку «если прод не отвечает» (§2.4).
+6. Сделать передачу копии человеку (или зафиксировать, что это невозможно в
+   смене, и оставить пункт открытым).
+7. Написать `docs/audits/AUDIT_DELIVERY_2026-11-29.md` по §2.5, обновить
+   `PROJECT_STATUS.md`, `ROADMAP.md`, `HANDOVER.md`, `BUGS.md`.
+8. Коммит → push → `deploy.sh` → финальный прогон приёмки.
+9. Только после этого ставить задачу «довести до продакшена» выполненной.
