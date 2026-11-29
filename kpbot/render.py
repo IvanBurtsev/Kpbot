@@ -156,12 +156,33 @@ def num_ru(value: object) -> str:
     return text.replace(".", ",")
 
 
+def plural_ru(value: object, one: str, few: str, many: str, with_number: bool = True) -> str:
+    """«1 день», «2 дня», «5 дней»: число и слово в правильной форме.
+
+    В отчёте пилота печаталось «период: 1 дней» и «1 заявок обработано» —
+    документ для клиента с ошибкой в согласовании. `with_number=False` — когда
+    число уже напечатано отдельно (плитка «6 / заявок обработано»).
+    """
+    try:
+        number = abs(int(str(value).strip()))
+    except (TypeError, ValueError):
+        return f"{value} {many}" if with_number else many
+    tail = number % 100
+    if 11 <= tail <= 14:
+        word = many
+    else:
+        last = number % 10
+        word = one if last == 1 else (few if 2 <= last <= 4 else many)
+    return f"{number} {word}" if with_number else word
+
+
 _env.filters["rub"] = rub
 _env.filters["qty"] = _qty
 _env.filters["date_ru"] = date_ru
 _env.filters["date_local"] = date_local
 _env.filters["dt_ru"] = dt_ru
 _env.filters["num_ru"] = num_ru
+_env.filters["plural_ru"] = plural_ru
 
 
 def render_template(name: str, /, **context: object) -> str:
