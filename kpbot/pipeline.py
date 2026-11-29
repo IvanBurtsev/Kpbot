@@ -316,7 +316,14 @@ class Pipeline:
                 return self._duplicate_result(existing)
             raise
         quote_id = uuid.uuid4().hex
-        self.store.save_quote(quote_id, rfq_id, quote)
+        try:
+            self.store.save_quote(quote_id, rfq_id, quote)
+        except Exception:
+            # Заявка уже вставлена, а снимка расчёта нет. Оставлять её нельзя:
+            # повторная доставка письма увидит message_id, вернёт «дубль» без
+            # КП и пометит письмо прочитанным — клиент не получит ответа.
+            self.store.delete_rfq(rfq_id)
+            raise
         self._record_llm_usage(rfq_id)
 
         html_path = self._render_documents(rfq_id, parsed, lines, quote)
@@ -740,6 +747,63 @@ class Pipeline:
             delivery_vat=_money_value(quote.get("delivery_vat")),
             breakdown=_breakdown_from_store(quote),
         )
+
+    def render_snapshot(
+        self, rfq_id: str, parsed: ParsedEmail, lines: list, quote: Quote
+    ) -> dict[str, object]:
+        """Собрать документы КП по уже сохранённому снимку.
+
+        Нужен кабинету: заказ из ЛК создаёт заявку и снимок расчёта, но не
+        проходит обычный путь приёма письма, поэтому без этого вызова у заявки
+        не было ни HTML, ни DOCX — и «Отправить КП» честно отказывало.
+        """
+        return self._render_documents(rfq_id, parsed, lines, quote)
+
+    def render_existing(self, rfq_id: str) -> dict[str, object]:
+        """Пересобрать документы по снимку из базы (старые заказы без файлов)."""
+        from .domain import QuoteLine
+
+        rfq = self.store.get_rfq(rfq_id)
+        row = self.store.get_quote(rfq_id)
+        if rfq is None or row is None:
+            return {}
+        quote = Quote(
+            lines=[
+                QuoteLine(
+                    sku=str(item.get("sku") or ""),
+                    name=str(item.get("name") or ""),
+                    unit=str(item.get("unit") or ""),
+                    qty=Decimal(str(item.get("qty") or "0")),
+                    price=_money_value(item.get("price")),
+                    amount=_money_value(item.get("amount")),
+                    net=_money_value(item.get("net")),
+                    vat=_money_value(item.get("vat")),
+                    vat_rate=(
+                        Decimal(str(item.get("vat_rate")))
+                        if item.get("vat_rate") not in (None, "") else None
+                    ),
+                )
+                for item in row.get("lines", [])
+            ],
+            subtotal=_money_value(row.get("subtotal")),
+            vat=_money_value(row.get("vat")),
+            delivery=_money_value(row.get("delivery")),
+            total=_money_value(row.get("total")),
+            vat_rate=_money_value(row.get("vat_rate")),
+            requires_review=bool(row.get("requires_review")),
+            unmatched=int(row.get("unmatched") or 0),
+            prices_include_vat=bool(row.get("prices_include_vat")),
+            delivery_vat=_money_value(row.get("delivery_vat")),
+            vat_breakdown=_breakdown_from_store(row),
+        )
+        parsed = ParsedEmail(
+            sender=str(rfq.get("sender") or ""),
+            subject=str(rfq.get("subject") or "Заявка"),
+            message_id=str(rfq.get("message_id") or f"rfq:{rfq_id}"),
+            received_at=str(rfq.get("received_at") or ""),
+            text=str(rfq.get("raw_text") or ""),
+        )
+        return self.render_snapshot(rfq_id, parsed, rfq_lines(rfq), quote)
 
     def _render_documents(
         self, rfq_id: str, parsed: ParsedEmail, lines: list, quote: Quote

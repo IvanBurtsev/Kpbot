@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import html
 import logging
 import re
 import sqlite3
@@ -124,11 +125,21 @@ CSP = (
 
 @app.middleware("http")
 async def hardening(request: Request, call_next):
-    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    request_id = (request.headers.get("x-request-id") or uuid.uuid4().hex[:12])[:64]
     started = time.perf_counter()
     length = request.headers.get("content-length")
     if length and length.isdigit() and int(length) > settings.max_upload_bytes + 128 * 1024:
-        return PlainTextResponse("файл слишком большой — уменьшите размер", status_code=413)
+        # Ранний ответ не должен быть «голым»: без nosniff/CSP браузер иначе
+        # обрабатывает тело иначе, чем остальные ответы сервиса.
+        too_big = PlainTextResponse("файл слишком большой — уменьшите размер", status_code=413)
+        too_big.headers.update({
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": CSP,
+            "X-Request-ID": request_id,
+        })
+        return too_big
 
     # Кука клиента есть, а базы нет (удалена, переименована, клиент приостановлен):
     # запрос нельзя молча переводить в основную базу — это показало бы одному
@@ -666,8 +677,10 @@ async def ui_http_error(request: Request, exc: StarletteHTTPException):
     маршрутизатор на неизвестный адрес и неверный метод, а fastapi.HTTPException —
     его подкласс, поэтому покрыты оба случая.
     """
-    if request.method == "GET" and request.url.path.startswith("/ui"):
+    if request.url.path.startswith("/ui"):
         detail = exc.detail if isinstance(exc.detail, str) else "страница недоступна"
+        if detail == "csrf failed":
+            detail = "страница устарела — обновите её и повторите действие"
         if detail in {"Not Found", "Method Not Allowed"}:
             detail = (
                 "страница не найдена"
@@ -698,7 +711,7 @@ async def unhandled_error(request: Request, exc: Exception):
     """
     request_id = (
         request.scope.get("kpbot_request_id")
-        or request.headers.get("x-request-id")
+        or (request.headers.get("x-request-id") or "")[:64]
         or uuid.uuid4().hex[:12]
     )
     log.error(
@@ -726,7 +739,7 @@ async def unhandled_error(request: Request, exc: Exception):
 <body style="font:15px/1.6 -apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#14181f;
              max-width:560px;margin:64px auto;padding:0 20px">
 <h1 style="font-size:20px;margin:0 0 12px">Внутренняя ошибка</h1>
-<p>Запрос не выполнен. Код для поддержки: <code>{request_id}</code>.</p>
+<p>Запрос не выполнен. Код для поддержки: <code>{html.escape(request_id)}</code>.</p>
 <p style="color:#6b7480">Повторите действие. Если ошибка повторяется — передайте код
 администратору: по нему в журнале найдётся точная причина. Если действие меняло данные,
 проверьте результат перед повтором.</p>
@@ -824,6 +837,26 @@ async def ui_login_form(request: Request):
     return page("login.html", request)
 
 
+def _login_lookup(email: str, password: str) -> tuple[User | None, str | None, str]:
+    """Проверка пароля вне event loop и поиск клиента по логину.
+
+    PBKDF2 с 200 тысячами итераций — чистый CPU: в корутине он останавливает
+    весь сервис, а при неудачном входе ещё и перебирает базы всех клиентов.
+    Возвращает (пользователь, код клиента, причина отказа).
+    """
+    user = store.authenticate(email, password) if email else None
+    if user is None and email:
+        for tenant in registry.find_by_login(email):
+            candidate = Store(Path(tenant["db_path"])).authenticate(email, password)
+            if candidate is not None:
+                if tenant["status"] != "active":
+                    # Иначе кука выдаётся, middleware её тут же стирает и
+                    # человек попадает в бесконечный цикл входа без причины.
+                    return None, None, "paused"
+                return candidate, tenant["id"], ""
+    return user, None, ""
+
+
 @app.post("/ui/login")
 async def ui_login(request: Request):
     if not limiter.allow(f"login:{client_ip(request)}"):
@@ -839,15 +872,12 @@ async def ui_login(request: Request):
     email = str(form.get("email", "")).strip()
     password = str(form.get("password", ""))
 
-    user = store.authenticate(email, password) if email else None
-    tenant_id: str | None = None
-    if user is None and email:
-        # логин может принадлежать другому клиенту: ищем по всем базам
-        for tenant in registry.find_by_login(email):
-            candidate = Store(Path(tenant["db_path"])).authenticate(email, password)
-            if candidate is not None:
-                user, tenant_id = candidate, tenant["id"]
-                break
+    user, tenant_id, problem = await run_in_threadpool(_login_lookup, email, password)
+    if problem == "paused":
+        return page(
+            "login.html", request, code=403,
+            error="доступ клиента приостановлен — обратитесь к поставщику",
+        )
     if user is not None:
         # Сессия помнит, чьей базы этот человек: вход одного поставщика не должен
         # открывать админку другого даже при подменённой куке клиента.
@@ -1373,10 +1403,11 @@ def mail_state() -> dict:
 def setup_state() -> dict:
     """Три условия готовности: реквизиты, прайс, почта (приём и отправка)."""
     company = pipeline.company()
-    saved = store.get_settings()
     price = store.price_count()
     mail = mail_state()
-    company_ready = bool(saved.get("company_name"))
+    # Реквизиты могут быть заданы в .env: мастер показывает их в полях, значит
+    # и готовность должна считать их заполненными, а не только сохранённые в БД.
+    company_ready = bool((company.get("name") or "").strip())
     return {
         "company_ready": company_ready,
         "price_count": price,
@@ -1680,6 +1711,15 @@ def is_owner(request: Request) -> bool:
     return session_tenant(request) == "default"
 
 
+def _owner_log(request: Request, action: str, detail: str) -> None:
+    """Событие владельца — всегда в основную базу, а не в базу клиента.
+
+    Владелец может быть «внутри» клиента после /ui/ops/switch; журнал его
+    действий не должен переезжать в чужую базу и пропадать вместе с ней.
+    """
+    Store(settings.db_path).log_event(action, actor_of(request), detail)
+
+
 def _send_status_emails(recipients: list[str], subject: str, body: str) -> int:
     """Письма клиенту о статусе заказа. Сбой одного адреса не мешает остальным."""
     from email.message import EmailMessage
@@ -1792,15 +1832,15 @@ async def ui_ops_create(request: Request):
             log.warning("не удалось удалить запись клиента %s", tenant["id"], exc_info=True)
         for suffix in ("", "-wal", "-shm"):
             path.with_name(path.name + suffix).unlink(missing_ok=True)
-        store.log_event(
-            "tenant_create_failed", actor_of(request), f"{name} / {email}: {exc}"[:300]
+        _owner_log(
+            request, "tenant_create_failed", f"{name} / {email}: {exc}"[:300]
         )
         return RedirectResponse(
             f"/ui/ops?error={quote('клиент не создан: ' + str(exc)[:120])}",
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
-    store.log_event("tenant_created", actor_of(request), f"{name} · {tenant['id']} · {email}")
+    _owner_log(request, "tenant_created", f"{name} · {tenant['id']} · {email}")
     flash = f"клиент «{name}»: вход {email} · пароль {password} (покажется один раз)"
     tenants = _ops_tenants()
     # Отвечаем страницей, а не редиректом: пароль не должен попадать в адресную
@@ -1848,7 +1888,7 @@ async def ui_ops_switch(request: Request):
             max_age=86400 * 30,
             path="/",
         )
-    store.log_event("tenant_switch", actor_of(request), tenant["id"])
+    _owner_log(request, "tenant_switch", tenant["id"])
     return response
 
 
@@ -1877,7 +1917,7 @@ async def ui_ops_status(request: Request):
             status_code=status.HTTP_303_SEE_OTHER,
         )
     registry.set_status(tenant_id, status_value)
-    store.log_event("tenant_status", actor_of(request), f"{tenant_id} → {status_value}")
+    _owner_log(request, "tenant_status", f"{tenant_id} → {status_value}")
     response = RedirectResponse(
         f"/ui/ops?flash={quote('статус обновлён')}", status_code=status.HTTP_303_SEE_OTHER
     )
@@ -1899,7 +1939,7 @@ async def ui_ops_key(request: Request):
     if tenant is None:
         return RedirectResponse(f"/ui/ops?error={quote('клиент не найден')}", status_code=status.HTTP_303_SEE_OTHER)
     key = registry.issue_key(tenant["id"])
-    store.log_event("tenant_key", actor_of(request), tenant["id"])
+    _owner_log(request, "tenant_key", tenant["id"])
     tenants = _ops_tenants()
     return page(
         "ops.html",
@@ -2278,8 +2318,19 @@ async def ui_admin_client_user_restore(request: Request, company_id: str, user_i
         return denied
     await verified_form(request)
     cabinet = CabinetStore(current_supplier_db(settings.db_path))
+    # Сначала проверяем компанию, потом меняем данные: user_by_id не видит
+    # заблокированных, поэтому ищем именно в списке этой компании.
+    blocked = [
+        user for user in cabinet.list_users(company_id, include_blocked=True)
+        if user["id"] == user_id and user.get("deleted_at")
+    ]
+    if not blocked:
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('заблокированный пользователь не найден')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     restored = cabinet.restore_user(user_id)
-    if restored is None or restored["company_id"] != company_id:
+    if restored is None:
         return RedirectResponse(
             f"/ui/admin?tab=clients&flash={quote('заблокированный пользователь не найден')}",
             status_code=status.HTTP_303_SEE_OTHER,
@@ -2657,7 +2708,7 @@ async def ui_approve(request: Request, rfq_id: str):
     if not verify_csrf(settings.session_secret, session_of(request), str(form.get(CSRF_FIELD, ""))):
         return PlainTextResponse("csrf failed", status_code=403)
     user = current_user(request)
-    if settings.approval_limit > 0 and user is not None and not user.is_admin:
+    if settings.approval_limit > 0 and (user is None or not user.is_admin):
         quote_data = store.get_quote(rfq_id) or {}
         total = Decimal(str(quote_data.get("total") or "0"))
         if total > settings.approval_limit:
@@ -3083,6 +3134,15 @@ async def ui_rfq_send(request: Request, rfq_id: str):
         rfq, quote, rfq_id, pipeline.company(), valid_days=settings.quote_valid_days
     )
     attachments = load_attachments(pipeline.out_dir(), rfq_id, short=rfq_id[:8])
+    if not attachments:
+        # Старые заказы ЛК создавались без документов (или файлы потеряны при
+        # переезде). Пересобираем по снимку из базы, а не отправляем человека
+        # «обновлять карточку» — обновление ничего не пересобирало.
+        try:
+            await run_in_threadpool(pipeline.render_existing, rfq_id)
+        except Exception:  # noqa: BLE001 - ниже честно скажем, что вложений нет
+            log.warning("не удалось пересобрать КП по заявке %s", rfq_id, exc_info=True)
+        attachments = load_attachments(pipeline.out_dir(), rfq_id, short=rfq_id[:8])
     if not attachments:
         # Письмо говорит «КП во вложении»: без файла клиент получит пустое
         # письмо. Лучше честно остановиться и попросить пересобрать документы.

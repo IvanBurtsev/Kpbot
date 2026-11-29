@@ -50,6 +50,8 @@
           <form method="post" action="/cabinet/cart/add" class="inline cabinet-add">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="sku" value="{{ item.sku }}">
+            <input type="hidden" name="q" value="{{ query }}">
+            <input type="hidden" name="page" value="{{ page_number }}">
             <input type="number" name="qty" value="{{ item.pack }}" min="{{ item.pack }}" step="{{ item.pack }}" class="qty-input" {% if not item.can_order %}disabled{% endif %}>
             <button type="submit" class="primary mini" {% if not item.can_order %}disabled{% endif %}>В корзину</button>
           </form>
@@ -70,7 +72,11 @@
   </p>
   {% endif %}
   {% else %}
+  {% if total %}
   <p class="empty">Ничего не найдено. Попробуйте другой запрос.</p>
+  {% else %}
+  <p class="empty">Прайс ещё не загружен — обратитесь к поставщику.</p>
+  {% endif %}
   {% endif %}
 </section>
 {% endblock %}

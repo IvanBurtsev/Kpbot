@@ -48,8 +48,10 @@
   <h2>Документы</h2>
   <div class="row cabinet-actions">
     <a class="button" href="/cabinet/orders/{{ order.id }}/doc/kp">КП</a>
+    {% if is_admin %}
     <a class="button" href="/cabinet/orders/{{ order.id }}/doc/invoice">Счёт</a>
     <a class="button" href="/cabinet/orders/{{ order.id }}/doc/upd">УПД</a>
+    {% endif %}
     <form method="post" action="/cabinet/orders/{{ order.id }}/repeat" class="inline">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit" class="primary">Повторить заказ</button>

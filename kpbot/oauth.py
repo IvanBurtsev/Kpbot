@@ -61,7 +61,19 @@ class TokenStore:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return Token()
-        return Token(**{k: payload.get(k, "") for k in ("refresh_token", "access_token", "expires_at", "email")})
+        if not isinstance(payload, dict):
+            # Испорченный/чужой JSON — это «токена нет», а не TypeError в poll.
+            return Token()
+        try:
+            expires_at = float(payload.get("expires_at") or 0)
+        except (TypeError, ValueError):
+            expires_at = 0.0
+        return Token(
+            refresh_token=str(payload.get("refresh_token") or ""),
+            access_token=str(payload.get("access_token") or ""),
+            expires_at=expires_at,
+            email=str(payload.get("email") or ""),
+        )
 
     def save(self, token: Token) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

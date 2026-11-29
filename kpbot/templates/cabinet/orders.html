@@ -1,4 +1,4 @@
-{% extends "cabinet/base.html" %}
+﻿{% extends "cabinet/base.html" %}
 {% block title %}Заказы · кабинет клиента{% endblock %}
 {% block content %}
 {# страницу рендерит и карточка заказа (404) — без пагинации #}
@@ -6,7 +6,7 @@
 {% set has_next = has_next|default(false) %}
 <section class="card">
   <h1>История заказов</h1>
-  <p class="muted small">Статусы: Ожидает → В обработке → Отгружен. Отменён — если поставщик или вы отменили заказ.</p>
+  <p class="muted small">Статусы: Ожидает → В обработке → Отгружен. Отменён — если заказ отменил поставщик.</p>
   {% if flash %}<p class="ok">{{ flash }}</p>{% endif %}
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
 </section>

@@ -35,6 +35,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -622,6 +623,9 @@ class BrowserPage:
 
     def click_submit(self, form_action: str) -> bool:
         """Нажимает кнопку отправки в форме с указанным action."""
+        # См. _tenant_button: подтверждения принимаем, иначе headless-браузер
+        # отменяет отправку, а сценарий выглядит «кнопка не работает».
+        self.evaluate("window.confirm = () => true")
         expression = f"""
         (function() {{
           const form = document.querySelector('form[action="{form_action}"]');
@@ -1485,10 +1489,16 @@ class OpsScenario:
             cell.screenshot = str(target.relative_to(ROOT)) if target.is_relative_to(ROOT) else str(target)
 
     def _tenant_button(self, action: str, tenant_id: str, *, status: str = "") -> bool:
+        # data-confirm у форм (приостановка клиента, блокировка) открывает
+        # window.confirm; в headless диалог некому закрыть, и click молча
+        # отменяется. Для приёмочного прогона подтверждение считаем данным.
+        self.page.evaluate("window.confirm = () => true")
         status_part = ""
         if status:
+            # Именно &&: с || условие «статус не тот» истинно для любой чужой
+            # строки, и клик уходил в первого активного клиента, а не в нужного.
             status_part = (
-                f"|| f.querySelector('input[name=\"status\"]')?.value !== {json.dumps(status)}"
+                f"&& f.querySelector('input[name=\"status\"]')?.value === {json.dumps(status)}"
             )
         return bool(self.page.evaluate(
             f"""
@@ -2080,15 +2090,25 @@ class CabinetScenario:
             self._shot(cell, f"05-{kind}")
 
         # 6. Акт сверки: заказ в периоде.
+        #
+        # В таблице акта сумма заказа печатается без знака «₽» (валюта указана
+        # в итоговой строке), поэтому сравниваем только цифры: раньше проверка
+        # искала «1 483,52 ₽» и объявляла провал там, где суммы совпадают.
+        def amount_only(value: str) -> str:
+            return re.sub(r"[\s\u00a0₽]", "", value or "")
+
         cell = self._cell("cabinet-06-act", "/cabinet/documents/act")
         info = self.page.goto("/cabinet/documents/act")
         text = info.get("text") or ""
         if "Акт сверки" not in text:
             cell.ok = False
             cell.problems.append("акт сверки не открылся")
-        if total and total not in text:
+        needle = amount_only(total)
+        if needle and needle not in amount_only(text):
             cell.ok = False
-            cell.problems.append("суммы акта не совпали с заказом")
+            cell.problems.append(
+                f"суммы акта не совпали с заказом (в акте нет {needle})"
+            )
         self._shot(cell, "06-act")
 
         # 7. Повтор заказа: позиции возвращаются в корзину.

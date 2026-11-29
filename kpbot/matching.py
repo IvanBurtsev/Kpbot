@@ -89,6 +89,9 @@ _WORD = re.compile(r"[A-Za-zА-Яа-яЁё]{3,}")
 def normalize(text: str) -> str:
     """NFKC, нижний регистр, ё→е, единый разделитель размеров, без пунктуации."""
     value = unicodedata.normalize("NFKC", text or "").lower().replace("ё", "е")
+    # «3,5 мм» и «3.5 мм» — одно и то же: запятая внутри числа иначе становится
+    # разделителем слов и размер перестаёт совпадать.
+    value = re.sub(r"(?<=\d),(?=\d)", ".", value)
     value = _DIMENSION.sub("x", value)
     value = _NON_WORD.sub(" ", value)
     return _SPACES.sub(" ", value).strip(" .")

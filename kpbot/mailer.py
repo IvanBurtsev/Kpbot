@@ -88,6 +88,7 @@ class Mailer:
         self.password = cfg.smtp_password
         self.from_addr = cfg.smtp_from or cfg.smtp_user
         self.security = (cfg.smtp_security or "starttls").lower()
+        self.is_production = cfg.is_production
         self.timeout = cfg.smtp_timeout_seconds
         self.enabled = cfg.smtp_enabled
         self.auth = (getattr(cfg, "smtp_auth", "auto") or "auto").lower()
@@ -113,11 +114,16 @@ class Mailer:
         if self.auth_mode() == "password":
             client.login(self.user, self.password)
             return
-        from .oauth import TokenStore, auth_string, ensure_access_token
+        from .oauth import OAuthError, TokenStore, auth_string, ensure_access_token
 
-        access = ensure_access_token(
-            TokenStore(self.oauth_token_path), self.oauth_client_id, self.oauth_client_secret
-        )
+        try:
+            access = ensure_access_token(
+                TokenStore(self.oauth_token_path), self.oauth_client_id, self.oauth_client_secret
+            )
+        except OAuthError as exc:
+            # OAuthError не должен вылетать из send наружу: иначе письмо не
+            # попадает в outbox, а веб-страница отдаёт 500 вместо повтора.
+            raise MailError(f"OAuth для отправки не получен: {exc}") from exc
         client.auth(
             "XOAUTH2",
             lambda _challenge=None: auth_string(self.user, access).decode(),
@@ -131,6 +137,14 @@ class Mailer:
             raise MailError("не задан KPBOT_SMTP_HOST")
         if not self.from_addr:
             raise MailError("не задан адрес отправителя KPBOT_SMTP_FROM")
+        if self.security not in ("ssl", "starttls", "none"):
+            # Неизвестное значение раньше молча означало «без TLS»: пароль
+            # приложения мог уйти открытым текстом. Лучше остановиться.
+            raise MailError(
+                f"KPBOT_SMTP_SECURITY={self.security!r}: ожидается ssl, starttls или none"
+            )
+        if self.security == "none" and self.is_production:
+            raise MailError("KPBOT_SMTP_SECURITY=none недопустим в проде: нужен ssl или starttls")
         if self.user and self.auth_mode() == "password" and not self.password:
             raise MailError("нет пароля приложения: задайте KPBOT_SMTP_PASSWORD или KPBOT_SMTP_AUTH=xoauth2")
 

@@ -686,6 +686,7 @@ def cmd_export_1c(args: argparse.Namespace) -> int:
 def cmd_send_kp(args: argparse.Namespace) -> int:
     """Отправляет готовое КП клиенту тем же путём, что и кнопка в интерфейсе."""
     from .mailer import MailError, Mailer, build_kp_message, load_attachments, reply_subject
+    from .mailparse import sender_address
     from .pipeline import build_reply_text_from_store
 
     store = Store(settings.db_path)
@@ -698,8 +699,9 @@ def cmd_send_kp(args: argparse.Namespace) -> int:
         print("КП ещё не рассчитано")
         return 2
 
-    to = args.to or str(rfq.get("sender", ""))
-    if "@" not in to:
+    # В поле «кому» бывает «Иван <ivan@example.ru>»: в RCPT TO нужен только адрес.
+    to = sender_address(args.to or str(rfq.get("sender", "")))
+    if not to or "@" not in to or any(ch in to for ch in "<>\r\n,;"):
         print("нужен корректный адрес получателя")
         return 2
 
@@ -713,19 +715,26 @@ def cmd_send_kp(args: argparse.Namespace) -> int:
     if not attachments:
         print("к письму нечего приложить: КП не собралось — обновите карточку")
         return 2
+    body = args.body or build_reply_text_from_store(rfq, quote, rfq["id"])
     message = build_kp_message(
         sender=to,
         from_addr=mailer.from_addr or settings.smtp_user or "no-reply@localhost",
         subject=reply_subject(str(rfq.get("subject", ""))),
-        body=args.body or build_reply_text_from_store(rfq, quote, rfq["id"]),
+        body=body,
         attachments=attachments,
         reply_to=settings.smtp_user or "",
     )
     try:
         mailer.send(message, to=to)
     except MailError as exc:
+        # Как и в веб-пути: неудачная отправка не теряет письмо, а ставит его
+        # в очередь — retry-outbox повторит, когда SMTP заработает.
+        store.enqueue_message(
+            rfq_id=rfq["id"], to_addr=to, subject=str(message["Subject"]),
+            body=body, error=str(exc),
+        )
         store.log(rfq["id"], "send_failed", "cli", f"{to}: {exc}"[:300])
-        print(f"не отправлено: {exc}")
+        print(f"не отправлено: {exc}. Письмо в очереди, повтор: retry-outbox")
         return 1
     store.log(rfq["id"], "sent", "cli", f"кому {to}, вложений {len(attachments)}")
     # «Отправлено» ставит только фактическая отправка: раньше CLI писал в журнал

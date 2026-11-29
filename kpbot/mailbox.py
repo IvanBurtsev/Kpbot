@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import base64
 import imaplib
 import logging
 import ssl
@@ -34,6 +35,35 @@ def _decode_header(raw: bytes) -> str:
 
 class MailError(RuntimeError):
     """Ошибка подключения/авторизации с человеческим текстом."""
+
+
+def _modified_utf7(name: str) -> str:
+    """RFC 3501 modified UTF-7: только так IMAP принимает кириллицу в имени папки."""
+    out: list[str] = []
+    buffered: list[str] = []
+
+    def flush() -> None:
+        if not buffered:
+            return
+        encoded = base64.b64encode("".join(buffered).encode("utf-16-be")).decode("ascii")
+        out.append("&" + encoded.rstrip("=").replace("/", ",") + "-")
+        buffered.clear()
+
+    for char in name:
+        code = ord(char)
+        if 0x20 <= code <= 0x7E:
+            flush()
+            out.append("&-" if char == "&" else char)
+        else:
+            buffered.append(char)
+    flush()
+    return "".join(out)
+
+
+def _mailbox_name(name: str) -> str:
+    """Имя папки в кавычках: «[Gmail]/All Mail» и кириллица иначе ломают SELECT."""
+    text = _modified_utf7((name or "INBOX").strip() or "INBOX")
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 @dataclass(slots=True)
@@ -108,7 +138,7 @@ class ImapMailbox:
         """Проверка доступа: сколько писем в ящике. Только чтение."""
         client = self._connect()
         try:
-            status, data = client.select(self.config.folder, readonly=True)
+            status, data = client.select(_mailbox_name(self.config.folder), readonly=True)
             if status != "OK":
                 raise MailError(f"не удалось открыть папку {self.config.folder}: {data}")
             total = int(data[0])
@@ -146,7 +176,7 @@ class ImapMailbox:
         limit = max(1, min(int(limit), 50))
         client = self._connect()
         try:
-            status, data = client.select(self.config.folder, readonly=readonly)
+            status, data = client.select(_mailbox_name(self.config.folder), readonly=readonly)
             if status != "OK":
                 raise MailError(f"не удалось открыть папку {self.config.folder}: {data}")
 
@@ -198,9 +228,13 @@ class ImapMailbox:
             return
         client = self._connect()
         try:
-            client.select(self.config.folder, readonly=False)
+            client.select(_mailbox_name(self.config.folder), readonly=False)
             for uid in uids:
-                client.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                status, data = client.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                if status != "OK":
+                    # Молча «помечено» при отказе означало бы повторный разбор
+                    # того же письма и второй КП.
+                    raise MailError(f"не удалось пометить письмо {uid} прочитанным: {data}")
         except (OSError, imaplib.IMAP4.error) as exc:
             raise MailError(f"связь с почтой прервалась: {exc}") from exc
         finally:
@@ -210,7 +244,7 @@ class ImapMailbox:
         """Создаёт папку, если её нет. Существующая папка — не ошибка."""
         client = self._connect()
         try:
-            client.create(name)
+            client.create(_mailbox_name(name))
         except imaplib.IMAP4.error:
             log.debug("папка %s уже существует", name, exc_info=True)
         finally:
@@ -224,7 +258,7 @@ class ImapMailbox:
         try:
             added = 0
             for raw in messages:
-                status, _ = client.append(folder, None, None, raw)
+                status, _ = client.append(_mailbox_name(folder), None, None, raw)
                 if status == "OK":
                     added += 1
             return added

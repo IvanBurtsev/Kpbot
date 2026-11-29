@@ -19,6 +19,7 @@ from .domain import (
     QuoteLine,
     RfqLine,
     RfqStatus,
+    ValidationError,
     check_transition,
 )
 from .users import ROLE_ADMIN, User, check_role, hash_password, normalize_email, verify_password
@@ -560,12 +561,23 @@ class Store:
         """
         new_status = RfqStatus(status)
         with closing(self._connect()) as conn, conn:
+            # SELECT и UPDATE должны быть одной транзакцией: иначе между
+            # проверкой перехода и записью другой запрос успевает отправить
+            # письмо, а «Отклонить» затирает статус sent на rejected.
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT status FROM rfqs WHERE id = ?", (rfq_id,)).fetchone()
             if row is None:
                 raise KeyError(rfq_id)
             if not force:
                 check_transition(row["status"], new_status)
-            conn.execute("UPDATE rfqs SET status = ? WHERE id = ?", (new_status.value, rfq_id))
+            cursor = conn.execute(
+                "UPDATE rfqs SET status = ? WHERE id = ? AND status = ?",
+                (new_status.value, rfq_id, row["status"]),
+            )
+            if (cursor.rowcount or 0) != 1:
+                raise ValidationError(
+                    "статус заявки уже изменился другим действием — обновите страницу"
+                )
 
     def list_rfqs(
         self,
@@ -637,6 +649,10 @@ class Store:
         иначе клиент и менеджер видят разные номера одного документа.
         """
         with closing(self._connect()) as conn, conn:
+            # Номер КП выдаётся под блокировкой записи: два параллельных
+            # сохранения иначе читают один MAX и получают одинаковый «КП № 6».
+            # BEGIN IMMEDIATE сериализует выдачу номера до конца транзакции.
+            conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
                 "SELECT number FROM quotes WHERE rfq_id = ? ORDER BY rowid LIMIT 1",
                 (rfq_id,),
@@ -644,8 +660,24 @@ class Store:
             if existing is not None and existing["number"] is not None:
                 number = int(existing["number"])
             else:
-                row = conn.execute("SELECT COALESCE(MAX(number), 0) + 1 AS n FROM quotes").fetchone()
-                number = int(row["n"])
+                # Счётчик хранится отдельно и не уменьшается: purge старой
+                # заявки не должен «освобождать» номер и выдавать его снова.
+                last_row = conn.execute(
+                    "SELECT v FROM app_settings WHERE k = 'quote_number_seq'"
+                ).fetchone()
+                try:
+                    last = int(last_row["v"]) if last_row else 0
+                except (TypeError, ValueError):
+                    last = 0
+                row = conn.execute(
+                    "SELECT COALESCE(MAX(number), 0) AS n FROM quotes"
+                ).fetchone()
+                number = max(last, int(row["n"])) + 1
+                conn.execute(
+                    "INSERT INTO app_settings(k, v) VALUES ('quote_number_seq', ?)"
+                    " ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    (str(number),),
+                )
             quote.number = number
             conn.execute(
                 "INSERT INTO quotes(id, rfq_id, number, subtotal, vat, delivery, total, vat_rate,"
@@ -943,9 +975,21 @@ class Store:
         """
         since = (datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))).isoformat()
         with closing(self._connect()) as conn, conn:
-            ids = [row["id"] for row in conn.execute(
-                "SELECT id FROM rfqs WHERE created_at < ?", (since,)
-            ).fetchall()]
+            # Заказы кабинета хранят ссылку на заявку и снимок расчёта. Если
+            # удалить заявку, счёт/УПД старого заказа потеряют строки и НДС:
+            # документ начнёт противоречить сам себе. Такие заявки — часть
+            # бухгалтерского документа, а не «старая переписка».
+            has_orders = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cabinet_orders'"
+            ).fetchone()
+            sql = "SELECT id FROM rfqs WHERE created_at < ?"
+            if has_orders:
+                sql += (
+                    " AND NOT EXISTS ("
+                    "   SELECT 1 FROM cabinet_orders o WHERE o.rfq_id = rfqs.id"
+                    " )"
+                )
+            ids = [row["id"] for row in conn.execute(sql, (since,)).fetchall()]
             if not ids:
                 return {"rfqs": 0, "artifacts": [], "dry_run": dry_run}
             placeholders = ",".join("?" for _ in ids)

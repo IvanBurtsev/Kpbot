@@ -74,7 +74,9 @@ class AttachmentParseTest(unittest.TestCase):
 
     def test_csv_attachment_is_read(self) -> None:
         parsed = parse_eml(_eml("zayavka.csv", "Уголок 50х50;200;шт\n".encode("utf-8"), "text", "csv"))
-        self.assertIn("Уголок 50х50;200;шт", parsed.text)
+        # CSV разбирается структурно: строка «наименование;количество;единица»
+        # превращается в позицию, которую понимает экстрактор.
+        self.assertIn("Уголок 50х50 — 200 шт", parsed.text)
 
     def test_empty_body_with_attachment_is_not_an_error(self) -> None:
         parsed = parse_eml(_eml("zayavka.xlsx", _xlsx(), "application", "octet-stream", body=""))

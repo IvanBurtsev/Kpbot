@@ -17,13 +17,13 @@ import secrets
 import sqlite3
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
 from fastapi import APIRouter, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from .cabinet_store import (
     ORDER_STATUS_LABELS,
@@ -33,8 +33,9 @@ from .cabinet_store import (
 )
 from .config import settings
 from .domain import LineStatus, PriceItem, Quote, RfqLine, ValidationError, money, price_quote
-from .pipeline import calc_settings, tenant_out_dir
+from .pipeline import Pipeline, calc_settings, tenant_out_dir
 from .mailer import MailError, Mailer
+from .mailparse import ParsedEmail
 from .render import date_local, html_to_pdf, render_template
 from .security import (
     RateLimiter,
@@ -227,18 +228,23 @@ def _cabinet_db_for_code(code: str) -> tuple[Path, str]:
     return current_client_db(settings.db_path), ""
 
 
-def _find_cabinet_user(email: str, code: str = "") -> tuple[Path, str, dict | None]:
+def _find_cabinet_user(email: str, code: str = "") -> tuple[Path, str, dict | None, bool]:
     """Ищет пользователя кабинета: указанный поставщик, текущий, затем все клиенты.
 
     Письмо со сбросом пароля открывают на телефоне или в другом браузере, где
     куки кабинета нет. Раньше в этом случае токен искали в основной базе и
     отвечали «ссылка недействительна» — восстановление доступа у клиентов
     поставщика (то есть в обычной мультитенантной установке) не работало.
+
+    Четвёртое значение — «адрес есть у нескольких поставщиков». Один и тот же
+    покупатель может закупаться у двух поставщиков; молча выбрать первую базу
+    значит сменить пароль не там, где человек работает.
     """
     path, tenant_code = _cabinet_db_for_code(code)
     user = CabinetStore(path).user_by_email(email) if email else None
     if user is not None or code:
-        return path, tenant_code, user
+        return path, tenant_code, user, False
+    matches: list[tuple[Path, str, dict]] = []
     for tenant in get_registry(settings).list():
         if tenant.get("status") != "active":
             continue
@@ -250,8 +256,12 @@ def _find_cabinet_user(email: str, code: str = "") -> tuple[Path, str, dict | No
         except Exception:  # noqa: BLE001 - битая база клиента не должна ронять запрос
             continue
         if found is not None:
-            return candidate, tenant["id"], found
-    return path, tenant_code, None
+            matches.append((candidate, tenant["id"], found))
+    if len(matches) == 1:
+        return matches[0][0], matches[0][1], matches[0][2], False
+    if len(matches) > 1:
+        return path, tenant_code, None, True
+    return path, tenant_code, None, False
 
 
 @router.get("/login", response_class=HTMLResponse)
@@ -305,7 +315,7 @@ async def login(request: Request):
     db_path = Path(tenant["db_path"]) if tenant else current_client_db(settings.db_path)
     store = CabinetStore(db_path)
     store.init_schema()
-    user = store.authenticate(email, password)
+    user = await run_in_threadpool(store.authenticate, email, password)
     if user is None:
         return _page(request, "cabinet/login.html", code=401,
                      error="неверный логин или пароль", user=None, company=None,
@@ -407,7 +417,16 @@ async def forgot(request: Request):
     form = await request.form()
     email = str(form.get("email", "")).strip().lower()[:200]
     code = str(form.get("tenant", "")).strip()[:64]
-    path, tenant_code, user = _find_cabinet_user(email, code)
+    path, tenant_code, user, ambiguous = _find_cabinet_user(email, code)
+    if ambiguous:
+        # Один адрес заведён у двух поставщиков: менять пароль в первой попавшейся
+        # базе нельзя — человек работает с другим кабинетом.
+        return _page(
+            request, "cabinet/forgot.html", code=409, user=None, company=None,
+            tenant_code=code,
+            error="этот адрес есть у нескольких поставщиков — откройте вход по ссылке "
+                  "своего поставщика и запросите сброс оттуда",
+        )
     if user:
         token = CabinetStore(path).create_password_reset(user["id"])
         link = f"{settings.public_base_url.rstrip('/')}/cabinet/reset?t={token}"
@@ -437,23 +456,13 @@ def reset_form(request: Request, t: str = "", c: str = "", error: str = ""):
             token="", tenant_code=c[:64],
             error="ссылка недействительна или истекла — запросите новую",
         )
-    response = _page(
+    # Куку выбора кабинета здесь не ставим: GET без CSRF и без токена не должен
+    # переключать чужую сессию. После успешной смены пароля куку выставит вход
+    # по ссылке с кодом поставщика.
+    return _page(
         request, "cabinet/reset.html", user=None, company=None,
         token=token, tenant_code=tenant_code or c[:64], error=error[:200],
     )
-    if tenant_code:
-        # Фиксируем кабинет в куке: после смены пароля вход и сброс должны
-        # остаться у того же поставщика, даже если ссылку открыли без куки.
-        response.set_cookie(
-            CLIENT_TENANT_COOKIE,
-            make_user_session(settings.session_secret, tenant_code, 86400 * 30),
-            httponly=True,
-            samesite="lax",
-            secure=settings.public_base_url.lower().startswith("https"),
-            max_age=86400 * 30,
-            path="/",
-        )
-    return response
 
 
 @router.post("/reset")
@@ -533,7 +542,7 @@ async def password_change(request: Request):
             request, "cabinet/password.html", code=400, user=user, company=company,
             error="новые пароли не совпадают",
         )
-    if cabinet_store().authenticate(user["email"], current) is None:
+    if await run_in_threadpool(cabinet_store().authenticate, user["email"], current) is None:
         return _page(
             request, "cabinet/password.html", code=400, user=user, company=company,
             error="текущий пароль неверен",
@@ -588,6 +597,7 @@ def _catalog(company_id: str, query: str = "") -> list[dict]:
     stock = supplier.stock_map()
     needle = (query or "").strip().lower()
     items: list[dict] = []
+    has_stock = bool(stock)
     for item in supplier.price_items():
         if needle and needle not in item.name.lower() and needle not in item.sku.lower():
             continue
@@ -604,7 +614,10 @@ def _catalog(company_id: str, query: str = "") -> list[dict]:
             "personal": item.sku in personal,
             "pack": pack,
             "available": available,
-            "can_order": (available is None) or (available >= pack),
+            # Если файл остатков загружен, он — источник правды. Позиция, которой
+            # в нём нет, не «доступна без ограничений»: оформление такую строку
+            # отклонит, и кнопка «В корзину» не должна обещать обратное.
+            "can_order": (not has_stock) or (available is not None and available >= pack),
         })
     return items
 
@@ -789,7 +802,16 @@ async def cart_add(request: Request):
     qty = min(qty, _max_qty_int())
     current = cabinet.cart_qty(user["id"], sku)
     cabinet.set_cart_qty(user["id"], sku, min(current + qty, _max_qty_int()))
-    return RedirectResponse(f"/cabinet/catalog?flash={quote('добавлено в корзину')}",
+    # Возвращаем человека на ту же страницу каталога с тем же поиском: иначе
+    # «В корзину» на второй странице молча открывает первую без фильтра.
+    params = {"flash": "добавлено в корзину"}
+    query = str(form.get("q", "")).strip()[:100]
+    page_number = str(form.get("page", "")).strip()
+    if query:
+        params["q"] = query
+    if page_number.isdigit() and page_number != "1":
+        params["page"] = page_number
+    return RedirectResponse(f"/cabinet/catalog?{urlencode(params)}",
                             status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -942,6 +964,17 @@ def _rfq_from_order(
     try:
         store.save_quote(quote_id, rfq_id, quote)
         store.log(rfq_id, "cabinet_order", f"client:{user['id']}", order_number)
+        # Заказ из ЛК не проходит обычный путь приёма письма, поэтому документы
+        # КП собираем здесь: иначе кнопка «Отправить КП» не находит вложений и
+        # заявка навсегда остаётся без HTML/DOCX/PDF.
+        parsed = ParsedEmail(
+            sender=f"{company['name']} <{user['email']}>",
+            subject=f"Заказ из ЛК {order_number}",
+            message_id=f"cabinet:{rfq_id}",
+            received_at=datetime.now(timezone.utc).isoformat(),
+            text=raw_text,
+        )
+        Pipeline(store, settings).render_snapshot(rfq_id, parsed, lines, quote)
     except Exception:
         # Заявка уже вставлена, а расчёта нет: поставщик увидел бы в очереди
         # карточку без сумм. Убираем её, чтобы не оставлять половину заказа.
@@ -1144,7 +1177,7 @@ def order_page(request: Request, order_id: str, flash: str = ""):
     company = _company(request, user)
     if not ORDER_ID_RE.fullmatch(order_id or ""):
         return _page(request, "cabinet/orders.html", code=404, user=user, company=company,
-                     orders=[], error="заказ не найден", flash="")
+                     orders=cabinet_store().list_orders(company["id"]), error="заказ не найден", flash="")
     order = cabinet_store().order(order_id)
     if order is None or order["company_id"] != company["id"]:
         return _page(request, "cabinet/orders.html", code=404, user=user, company=company,
@@ -1239,31 +1272,47 @@ def order_doc(request: Request, order_id: str, kind: str):
             snap = snapshot.get(line["sku"])
             net = vat = Decimal("0")
             net_price = _fmt(line.get("price"))
+            # Ставка именно этой строки: в одном счёте могут быть 22% и 10%.
+            # Делить цену на ставку клиента нельзя — строка с 10% получит
+            # заниженную цену без НДС (документ перестанет сходиться).
+            line_rate = (
+                _fmt(snap.get("vat_rate"))
+                if snap is not None and snap.get("vat_rate") not in (None, "")
+                else rate
+            )
             if snap is not None:
                 amount = _fmt(snap.get("amount"))
                 net = _fmt(snap.get("net"))
                 vat = _fmt(snap.get("vat"))
-                if net == 0 and amount != 0 and not (rate == 0 and vat == 0):
+                if net == 0 and amount != 0 and not (line_rate == 0 and vat == 0):
                     # снимок старого формата: построчного НДС в нём нет
-                    if inclusive and rate:
-                        net = (amount / (Decimal("1") + rate)).quantize(Decimal("0.01"))
+                    if inclusive and line_rate:
+                        net = (amount / (Decimal("1") + line_rate)).quantize(
+                            Decimal("0.01"), rounding=ROUND_HALF_UP
+                        )
                         vat = amount - net
                     else:
                         net = amount
-                        vat = (net * rate).quantize(Decimal("0.01"))
+                        vat = (net * line_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 net_price = _fmt(snap.get("price"))
-                if inclusive and rate:
-                    net_price = (net_price / (Decimal("1") + rate)).quantize(Decimal("0.01"))
+                if inclusive and line_rate:
+                    net_price = (net_price / (Decimal("1") + line_rate)).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
             else:
                 # заказ без снимка расчёта (старые данные)
                 amount = _fmt(line.get("amount"))
                 if inclusive and rate:
-                    net = (amount / (Decimal("1") + rate)).quantize(Decimal("0.01"))
+                    net = (amount / (Decimal("1") + rate)).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
                     vat = amount - net
-                    net_price = (net_price / (Decimal("1") + rate)).quantize(Decimal("0.01"))
+                    net_price = (net_price / (Decimal("1") + rate)).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
                 else:
                     net = amount
-                    vat = (net * rate).quantize(Decimal("0.01"))
+                    vat = (net * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             built.append({
                 **line,
                 "unit": line.get("unit") or (snap or {}).get("unit") or units.get(line.get("sku", ""), ""),
@@ -1272,7 +1321,7 @@ def order_doc(request: Request, order_id: str, kind: str):
                 "net": net,
                 "vat": vat,
                 "gross": net + vat,
-                "vat_rate": _fmt(snap.get("vat_rate")) if snap and snap.get("vat_rate") not in (None, "") else rate,
+                "vat_rate": line_rate,
             })
         lines = built
         if delivery:
@@ -1434,13 +1483,25 @@ async def repeat_order(request: Request, order_id: str):
         return RedirectResponse("/cabinet/orders", status_code=status.HTTP_303_SEE_OTHER)
     cabinet = cabinet_store()
     packs = cabinet.pack_map()
+    price_skus = {item.sku for item in supplier_store().price_items()}
+    added = 0
+    missing = 0
     for line in order["lines"]:
+        if line["sku"] not in price_skus:
+            # Позицию убрали из прайса: молча «потерять» её нельзя — клиент
+            # прочитает «позиции в корзине» и не поймёт, почему их меньше.
+            missing += 1
+            continue
         step = max(1, int(packs.get(line["sku"], 1) or 1))
         qty = int(line["qty"])
         qty = max(step, ((qty + step - 1) // step) * step)
         cabinet.set_cart_qty(user["id"], line["sku"], cabinet.cart_qty(user["id"], line["sku"]) + qty)
+        added += 1
+    message = f"позиции последнего заказа в корзине: {added}"
+    if missing:
+        message += f"; {missing} больше нет в прайсе — уточните у поставщика"
     return RedirectResponse(
-        f"/cabinet/cart?flash={quote('позиции последнего заказа в корзине')}",
+        f"/cabinet/cart?flash={quote(message)}",
         status_code=status.HTTP_303_SEE_OTHER,
     )
 

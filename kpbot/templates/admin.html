@@ -81,7 +81,7 @@
     <div class="stat"><div class="label">Заявок</div><div class="value">{{ totals.rfqs }}</div></div>
     <div class="stat"><div class="label">КП</div><div class="value">{{ totals.quotes }}</div></div>
     <div class="stat"><div class="label">Позиций прайса</div><div class="value">{{ totals.price_items }}</div></div>
-    <div class="stat"><div class="label">Пользователей</div><div class="value">{{ users|length }}</div></div>
+    <div class="stat"><div class="label">Пользователей</div><div class="value">{{ (users|length) + (blocked_users|length) }}</div></div>
   </div>
 
   {% elif tab == "users" %}
@@ -209,7 +209,8 @@
         </td>
         <td data-label="Действия">
           <div class="cell-actions">
-            <form method="post" action="/ui/admin/clients/{{ c.id }}/status" class="inline">
+            <form method="post" action="/ui/admin/clients/{{ c.id }}/status" class="inline"
+                  {% if c.status == "active" %}data-confirm="Заблокировать компанию {{ c.name }}? Все сотрудники сразу потеряют доступ к кабинету."{% endif %}>
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="status" value="{{ 'blocked' if c.status == 'active' else 'active' }}">
               <button type="submit" class="mini">{{ "Заблокировать компанию" if c.status == "active" else "Разблокировать компанию" }}</button>

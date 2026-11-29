@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email
+import csv
 import hashlib
 import io
 import re
@@ -310,6 +311,65 @@ def _pdf_text(data: bytes) -> str:
         return ""
 
 
+def _csv_text(data: bytes) -> str:
+    """CSV-вложение → строки «наименование — количество единица».
+
+    Раньше CSV отдавался как обычный текст, а экстрактор режет текст по «;»:
+    строка «Уголок 50х50;200;шт» превращалась в три обрывка без пары
+    «количество + единица» и не давала ни одной позиции.
+    """
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("cp1251", "replace")
+    sample = text[:4096]
+    delimiter = max((";", ",", "\t"), key=sample.count)
+    rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    rows = [row for row in rows if any(str(cell).strip() for cell in row)]
+    if not rows:
+        return text
+
+    header = [str(cell).strip().casefold() for cell in rows[0]]
+
+    def column(*needles: str) -> int | None:
+        for index, cell in enumerate(header):
+            if any(needle in cell for needle in needles):
+                return index
+        return None
+
+    name_col = column("наимен", "товар", "номенклат", "позиц")
+    qty_col = column("кол-во", "количество", "колич")
+    unit_col = column("ед.", "единиц", "ед ")
+    has_header = name_col is not None and (qty_col is not None or unit_col is not None)
+    # Без шапки считаем порядок «название;количество;единица» — типовой формат
+    # выгрузки из 1С и таблиц, которые присылают снабженцы.
+    if not has_header:
+        name_col, qty_col, unit_col = 0, 1 if len(rows[0]) > 1 else None, 2 if len(rows[0]) > 2 else None
+        data_rows = rows
+    else:
+        data_rows = rows[1:]
+
+    lines: list[str] = []
+    for row in data_rows[:MAX_ATTACHMENT_ROWS]:
+        def cell(index: int | None) -> str:
+            if index is None or index >= len(row):
+                return ""
+            return str(row[index]).strip()
+
+        name = cell(name_col)
+        if not name:
+            continue
+        qty = cell(qty_col)
+        unit = cell(unit_col)
+        line = name
+        if qty:
+            line += f" — {qty}"
+        if unit:
+            line += f" {unit}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def _attachment_text(filename: str, data: bytes) -> str:
     """Текст вложения-заявки: xlsx, docx, pdf, csv/txt."""
     suffix = Path(filename).suffix.lower()
@@ -324,6 +384,8 @@ def _attachment_text(filename: str, data: bytes) -> str:
     if suffix == ".pdf":
         return _pdf_text(data)
     if suffix in {".csv", ".txt"}:
+        if suffix == ".csv":
+            return _csv_text(data)
         try:
             return data.decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -379,8 +441,11 @@ def _extract_text(msg: Message) -> tuple[str, list[str]]:
         else:
             html_parts.append(payload)
 
-    if plain_parts:
-        body = "\n".join(plain_parts)
+    # multipart/alternative часто присылает пустой text/plain и полный HTML.
+    # Наличие части — не повод игнорировать HTML: иначе письмо выглядит пустым
+    # и уходит в skipped, хотя заявка в нём есть.
+    if any(part.strip() for part in plain_parts):
+        body = "\n".join(part for part in plain_parts if part.strip())
     else:
         parser = _HtmlText()
         parser.feed("\n".join(html_parts))

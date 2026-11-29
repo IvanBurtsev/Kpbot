@@ -306,6 +306,13 @@ class Settings(BaseSettings):
             )
         if self.llm_enabled and not self.llm_api_key:
             problems.append("KPBOT_LLM_ENABLED=true, но KPBOT_LLM_API_KEY не задан")
+        if not (self.public_base_url or "").strip().lower().startswith("https"):
+            # Без https cookie сессии и кабинета уходят без Secure, HSTS не
+            # ставится. В проде это не «удобный http», а утечка входа.
+            problems.append(
+                "KPBOT_PUBLIC_BASE_URL должен начинаться с https: "
+                "иначе cookie и ссылки уходят без Secure"
+            )
         if self.vat_rate not in LEGAL_VAT_RATES:
             # 20% и 18% — ставки прошлых лет. С 2026 года основная ставка 22%
             # (ст. 164 НК РФ): выпускать счета с другими ставками нельзя.

@@ -160,16 +160,28 @@ def build_rfq_xlsx(
         row += 1
 
     if quote:
-        for label, key in (
-            ("Сумма без НДС", "subtotal"),
-            ("НДС", "vat"),
-            ("Доставка", "delivery"),
-            ("Итого", "total"),
-        ):
+        # Те же строки, что клиент видит в письме и КП. В режиме «цены с НДС»
+        # доставка тоже уже с НДС: показывать её рядом с «Сумма без НДС» и «НДС»
+        # нельзя — три числа дают больше «Итого» на НДС доставки.
+        if inclusive:
+            goods_gross = _money(
+                _money(quote.get("subtotal"))
+                + _money(quote.get("vat"))
+                - _money(quote.get("delivery_vat"))
+            )
+            totals = [("Сумма с НДС по товарам", goods_gross), ("В том числе НДС", _money(quote.get("vat")))]
+            if _money(quote.get("delivery")):
+                totals.append(("Доставка с НДС", _money(quote.get("delivery"))))
+        else:
+            totals = [("Сумма без НДС", _money(quote.get("subtotal"))), ("НДС", _money(quote.get("vat")))]
+            if _money(quote.get("delivery")):
+                totals.append(("Доставка без НДС", _money(quote.get("delivery"))))
+        totals.append(("Итого", _money(quote.get("total"))))
+        for label, value in totals:
             sheet.cell(row=row, column=6, value=label).font = bold
-            cell = sheet.cell(row=row, column=7, value=float(Decimal(str(quote.get(key, "0")))))
+            cell = sheet.cell(row=row, column=7, value=float(value))
             cell.number_format = money_format
-            cell.font = bold if key == "total" else Font()
+            cell.font = bold if label == "Итого" else Font()
             row += 1
 
     widths = {"A": 6, "B": 14, "C": 52, "D": 8, "E": 10, "F": 12, "G": 14}

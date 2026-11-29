@@ -524,9 +524,24 @@ class OneCClient:
     def documents(self, entity: str, limit: int = 1000) -> list[dict]:
         """Документы указанного вида. Нет такого вида в конфигурации — пусто."""
         try:
-            return self._json_all(f"/{entity}", {"$format": "json", "$top": limit})
+            # Черновики и помеченные на удаление не должны попадать в остатки:
+            # иначе «приход − расход» считает документ, которого ещё нет.
+            return self._json_all(
+                f"/{entity}",
+                {
+                    "$format": "json",
+                    "$top": limit,
+                    "$filter": "Posted eq true and DeletionMark eq false",
+                },
+            )
+        except OneCResponseError as exc:
+            if exc.status == 404:
+                return []
+            raise
         except OneCError:
-            return []
+            # Сетевую ошибку и 401 нельзя выдавать за «документов нет»: остатки
+            # молча обнулятся, и кабинет покажет «нет на складе» у всего.
+            raise
 
     def stock_from_documents(self, limit: int = 1000) -> list[tuple[str, str, str, str]]:
         """Остатки как «приход − расход» по документам.
@@ -932,6 +947,14 @@ class OneCClient:
                 row["Сумма"] = float(net)
                 row["СуммаНДС"] = float(vat)
                 row["СтавкаНДС"] = _vat_enum(line_rate)
+                if prices_include_vat and quantity:
+                    # В снимке цена уже с НДС, а «СуммаВключаетНДС» у документа
+                    # false: 1С ждёт Цена × Количество = Сумма (без НДС).
+                    # Иначе строка внутренне противоречива и 1С может начислить
+                    # НДС второй раз при пересчёте.
+                    row["Цена"] = float(
+                        (net / quantity).quantize(cent, rounding=ROUND_HALF_UP)
+                    )
                 total += net + vat
                 rows.append(row)
                 continue
@@ -959,8 +982,12 @@ class OneCClient:
 
 def client_from_settings(cfg) -> OneCClient:
     """Клиент по настройкам приложения: один адрес для CLI и веб-интерфейса."""
-    if not cfg.one_c_base_url:
-        raise OneCError("не задан KPBOT_ONE_C_BASE_URL — адрес базы 1С")
+    # HTTP-сервис записи счёта не требует OData-адреса: у него свой URL. Раньше
+    # без KPBOT_ONE_C_BASE_URL путь --via service падал ещё до вызова сервиса.
+    if not cfg.one_c_base_url and not getattr(cfg, "one_c_service_url", ""):
+        raise OneCError(
+            "не задан ни KPBOT_ONE_C_BASE_URL (OData), ни KPBOT_ONE_C_SERVICE_URL"
+        )
     return OneCClient(
         cfg.one_c_base_url,
         cfg.one_c_user,
