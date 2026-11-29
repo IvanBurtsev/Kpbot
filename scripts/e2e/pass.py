@@ -892,7 +892,7 @@ class Runner:
             scenario = getattr(self.args, "scenario", "matrix")
             if scenario in ("matrix", "all"):
                 self._run_roles(page)
-            for name in ("demo", "setup", "ops"):
+            for name in ("demo", "setup", "ops", "admin"):
                 if scenario == name or scenario == "all":
                     self._run_scenario(page, name)
         except Exception as exc:  # noqa: BLE001
@@ -1113,8 +1113,10 @@ class Runner:
             scenario = DemoScenario(page, self.shots_dir, self.base)
         elif name == "setup":
             scenario = SetupScenario(page, self.shots_dir)
-        else:
+        elif name == "ops":
             scenario = OpsScenario(page, self.shots_dir)
+        else:
+            scenario = AdminScenario(page, self.shots_dir, self.base)
         try:
             results = scenario.run()
         except Exception as exc:  # noqa: BLE001 - провал шага не должен терять отчёт
@@ -1677,6 +1679,271 @@ class OpsScenario:
         return self.results
 
 
+class AdminScenario:
+    """Админка: семь вкладок, реквизиты, НДС, логотип, пользователи."""
+
+    TABS = (
+        ("state", "Что включено"),
+        ("users", "Пользователи"),
+        ("learned", "Что сервис выучил"),
+        ("events", "Журнал событий"),
+        ("company", "Реквизиты компании"),
+        ("clients", "Клиенты ЛК"),
+        ("orders", "Заказы из ЛК"),
+    )
+
+    def __init__(self, page: BrowserPage, out_dir: Path, base: str) -> None:
+        self.page = page
+        self.out_dir = out_dir
+        self.base = base
+        self.results: list[CellResult] = []
+
+    def _cell(self, name: str, path: str) -> CellResult:
+        cell = CellResult(role="scenario", page=name, path=path, width=WIDTHS["desktop"])
+        self.results.append(cell)
+        return cell
+
+    def _text(self) -> str:
+        return self.page.evaluate("document.body ? document.body.innerText : ''") or ""
+
+    def _shot(self, cell: CellResult, name: str) -> None:
+        target = self.out_dir / f"admin-{name}.png"
+        if self.page.screenshot(target):
+            cell.screenshot = str(target.relative_to(ROOT)) if target.is_relative_to(ROOT) else str(target)
+
+    def _fill(self, action: str, values: dict[str, str]) -> bool:
+        assignments = "\n".join(
+            f"f.querySelector('[name={json.dumps(name)}]').value = {json.dumps(value)};"
+            for name, value in values.items()
+        )
+        return bool(self.page.evaluate(
+            f"""
+            (function(){{
+              const f = document.querySelector('form[action="{action}"]');
+              if (!f) return false;
+              {assignments}
+              const button = f.querySelector('button[type="submit"]');
+              if (button) button.click(); else f.submit();
+              return true;
+            }})()
+            """
+        ))
+
+    def _letter(self) -> Path:
+        import uuid
+
+        token = uuid.uuid4().hex[:10]
+        path = self.out_dir / f"admin-{token}.eml"
+        path.write_text(
+            "From: admin-scenario@example.ru\n"
+            "To: sales@example.ru\n"
+            f"Subject: Проверка реквизитов {token}\n"
+            f"Message-ID: <admin-{token}@example.ru>\n"
+            "MIME-Version: 1.0\n"
+            'Content-Type: text/plain; charset="utf-8"\n\n'
+            "Уголок 50х50 — 4 шт\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def run(self) -> list[CellResult]:
+        import uuid
+
+        # 1. Семь вкладок открываются и показывают свой раздел.
+        for tab, marker in self.TABS:
+            cell = self._cell(f"admin-tab-{tab}", f"/ui/admin?tab={tab}")
+            info = self.page.goto(f"/ui/admin?tab={tab}")
+            text = info.get("text") or ""
+            cell.status = (info.get("navigation") or {}).get("status")
+            if marker not in text:
+                cell.ok = False
+                cell.problems.append(f"нет маркера «{marker}»")
+            console = error_texts(
+                info.get("events") or (),
+                ignore_urls=(self.base + f"/ui/admin?tab={tab}",),
+            )
+            if console:
+                cell.ok = False
+                cell.problems.append(f"ошибок консоли: {len(console)}")
+            self._shot(cell, f"tab-{tab}")
+
+        # 2. Реквизиты: переименование, НДС 20 отклоняется, 22 сохраняется.
+        token = uuid.uuid4().hex[:5]
+        new_name = f"ООО Стенд {token}"
+        cell = self._cell("admin-company-vat", "/ui/settings")
+        self.page.goto("/ui/settings")
+        self._fill("/ui/settings", {"name": new_name, "vat_rate": "20"})
+        self.page.wait_for(
+            "document.body && document.body.innerText.includes('не применяется')", 15
+        )
+        text = self._text()
+        if "не применяется с 01.01.2026" not in text:
+            cell.ok = False
+            cell.problems.append("НДС 20 % сохранён без предупреждения")
+        if "настройки сохранены" in text and "не полностью" not in text:
+            cell.ok = False
+            cell.problems.append("сохранение с незаконной ставкой показано зелёным")
+        saved_rate = str(self.page.evaluate("document.querySelector('input[name=vat_rate]')?.value || ''"))
+        if saved_rate != "22":
+            cell.ok = False
+            cell.problems.append(f"ставка после 20 % стала {saved_rate!r}, ожидалось 22")
+        saved_name = str(self.page.evaluate("document.querySelector('input[name=name]')?.value || ''"))
+        if saved_name != new_name:
+            cell.ok = False
+            cell.problems.append("название компании не сохранилось вместе с предупреждением")
+        self._shot(cell, "company-vat20")
+
+        cell = self._cell("admin-company-save", "/ui/settings")
+        self.page.goto("/ui/settings")
+        self._fill("/ui/settings", {"name": new_name, "vat_rate": "22"})
+        self.page.wait_for(
+            "document.body && document.body.innerText.includes('настройки сохранены')", 15
+        )
+        text = self._text()
+        if "настройки сохранены" not in text:
+            cell.ok = False
+            cell.problems.append("НДС 22 % не сохранился")
+        if new_name not in self.page.evaluate("document.querySelector('input[name=name]')?.value || ''"):
+            cell.ok = False
+            cell.problems.append("название компании не сохранилось")
+        self._shot(cell, "company-save")
+
+        # 3. Логотип: большой, не картинка, нормальный.
+        big = self.out_dir / "big-logo.png"
+        big.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * (250 * 1024))
+        bad = self.out_dir / "logo.txt"
+        bad.write_text("не картинка", encoding="utf-8")
+        good = ROOT / "kpbot" / "static" / "favicon-32.png"
+
+        for name, path, marker in (
+            ("big", big, "логотип больше"),
+            ("not-image", bad, "нужен PNG"),
+        ):
+            cell = self._cell(f"admin-logo-{name}", "/ui/settings")
+            self.page.goto("/ui/settings")
+            self.page.upload('input[name="logo"]', path)
+            self.page.click_submit("/ui/settings")
+            self.page.wait_for(
+                f"document.body && document.body.innerText.includes({json.dumps(marker)})", 15
+            )
+            if marker not in self._text():
+                cell.ok = False
+                cell.problems.append(f"нет замечания «{marker}»")
+            if "Traceback" in self._text():
+                cell.ok = False
+                cell.problems.append("страница с трейсбеком")
+            self._shot(cell, f"logo-{name}")
+
+        cell = self._cell("admin-logo-good", "/ui/settings")
+        self.page.goto("/ui/settings")
+        self.page.upload('input[name="logo"]', good)
+        self.page.click_submit("/ui/settings")
+        self.page.wait_for(
+            "document.body && document.body.innerText.includes('настройки сохранены')", 15
+        )
+        if not self.page.evaluate("!!document.querySelector('img[alt=\"логотип\"]')"):
+            cell.ok = False
+            cell.problems.append("логотип не показан после сохранения")
+        self._shot(cell, "logo-good")
+
+        # 4. Новое КП содержит новое название компании.
+        cell = self._cell("admin-kp-new-company", "/ui")
+        self.page.goto("/ui")
+        self.page.upload('input[type="file"]', self._letter())
+        self.page.click_submit("/ui/upload")
+        self.page.wait_for("location.pathname.startsWith('/ui/rfq/')", 20)
+        rfq_id = str(self.page.evaluate("location.pathname") or "").rsplit("/", 1)[-1]
+        info = self.page.goto(f"/ui/rfq/{rfq_id}/kp.html")
+        text = info.get("text") or ""
+        if new_name not in text:
+            cell.ok = False
+            cell.problems.append("в новом КП нет нового названия компании")
+        self._shot(cell, "kp-new-company")
+
+        # 5. Пользователи: дубль почты объясняется, блокировка обратима.
+        email = f"admin-scenario-{token}@example.ru"
+        password = "scenario-pass-1"
+        cell = self._cell("admin-users", "/ui/admin?tab=users")
+        self.page.goto("/ui/admin?tab=users")
+        self._fill(
+            "/ui/admin/users",
+            {"email": email, "name": "Сценарий", "password": password, "role": "manager"},
+        )
+        self.page.wait_for(
+            f"document.body && document.body.innerText.includes({json.dumps(email)})", 15
+        )
+        if email not in self._text():
+            cell.ok = False
+            cell.problems.append("пользователь не создан")
+        else:
+            self.page.goto("/ui/admin?tab=users")
+            self._fill(
+                "/ui/admin/users",
+                {"email": email, "name": "Дубль", "password": password, "role": "manager"},
+            )
+            self.page.wait_for(
+                "document.body && document.body.innerText.includes('уже занят')", 15
+            )
+            if "уже занят" not in self._text():
+                cell.ok = False
+                cell.problems.append("дубль почты не объяснён")
+        self._shot(cell, "users")
+
+        cell = self._cell("admin-user-block", "/ui/admin?tab=users")
+        self.page.goto("/ui/admin?tab=users")
+        blocked = bool(self.page.evaluate(
+            f"""
+            (function(){{
+              const row = Array.from(document.querySelectorAll('tr'))
+                .find(r => (r.innerText || '').includes({json.dumps(email)}));
+              const button = row?.querySelector('form[action$="/delete"] button');
+              if (!button) return false;
+              button.click();
+              return true;
+            }})()
+            """
+        ))
+        if not blocked:
+            cell.ok = False
+            cell.problems.append("нет кнопки блокировки")
+        else:
+            self.page.wait_for(
+                f"document.body && document.body.innerText.includes({json.dumps('Заблокированные')})", 15
+            )
+            text = self._text()
+            if "Заблокированные" not in text or email not in text:
+                cell.ok = False
+                cell.problems.append("пользователь не попал в заблокированные")
+        self._shot(cell, "user-block")
+
+        cell = self._cell("admin-user-restore", "/ui/admin?tab=users")
+        self.page.goto("/ui/admin?tab=users")
+        restored = bool(self.page.evaluate(
+            f"""
+            (function(){{
+              const row = Array.from(document.querySelectorAll('tr'))
+                .find(r => (r.innerText || '').includes({json.dumps(email)}));
+              const button = row?.querySelector('form[action$="/restore"] button');
+              if (!button) return false;
+              button.click();
+              return true;
+            }})()
+            """
+        ))
+        if not restored:
+            cell.ok = False
+            cell.problems.append("нет кнопки разблокировки")
+        else:
+            self.page.wait_for(
+                "document.body && document.body.innerText.includes('доступ вернули')", 15
+            )
+            if "доступ вернули" not in self._text():
+                cell.ok = False
+                cell.problems.append("разблокировка не подтверждена")
+        self._shot(cell, "user-restore")
+        return self.results
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Браузерный проход kpbot по матрице экранов")
     parser.add_argument("--url", default=os.environ.get("KPBOT_URL", "http://127.0.0.1:8010"))
@@ -1688,8 +1955,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="ограничить роли (можно несколько раз)")
     parser.add_argument("--pages", default="", help="список имён страниц через запятую")
     parser.add_argument(
-        "--scenario", choices=("matrix", "demo", "setup", "ops", "all"), default="matrix",
-        help="matrix — экраны; demo — путь письма; setup — мастер; ops — клиенты; all — всё",
+        "--scenario", choices=("matrix", "demo", "setup", "ops", "admin", "all"), default="matrix",
+        help="matrix — экраны; demo — письмо; setup — мастер; ops — клиенты; admin — админка; all — всё",
     )
     parser.add_argument("--skip-widths", default="", help="desktop,mobile — какие ширины не проверять")
     parser.add_argument("--no-screenshots", action="store_true")

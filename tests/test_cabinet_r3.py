@@ -170,6 +170,42 @@ class CabinetR3Test(unittest.TestCase):
         self.assertIn("Счёт на оплату", response.text)
         self.assertNotIn("application/pdf", response.headers.get("content-type", ""))
 
+    def test_pdf_cache_is_rebuilt_after_requisites_change(self) -> None:
+        """Кэш PDF не должен отдавать счёт со старыми реквизитами поставщика."""
+        import kpbot.cabinet as cabinet_module
+        from kpbot.store import Store
+
+        order_id = self._make_order()
+        supplier = Store(settings.db_path)
+        first_name = f"ООО До-{uuid.uuid4().hex[:6]}"
+        second_name = f"ООО После-{uuid.uuid4().hex[:6]}"
+        supplier.set_settings({"company_name": first_name})
+
+        original_convert = cabinet_module.html_to_pdf
+        original_pdf = settings.pdf_enabled
+
+        def fake_pdf(html_path, pdf_path):
+            pdf_path.write_bytes(b"%PDF-1.4\n" + html_path.read_bytes())
+            return True, "ok"
+
+        cabinet_module.html_to_pdf = fake_pdf
+        settings.pdf_enabled = True
+        try:
+            first = self.client.get(f"/cabinet/orders/{order_id}/doc/invoice")
+            self.assertEqual(first.status_code, 200)
+            self.assertIn("application/pdf", first.headers.get("content-type", ""))
+            self.assertIn(first_name.encode("utf-8"), first.content)
+
+            supplier.set_settings({"company_name": second_name})
+            second = self.client.get(f"/cabinet/orders/{order_id}/doc/invoice")
+            self.assertEqual(second.status_code, 200)
+            self.assertIn(second_name.encode("utf-8"), second.content)
+            self.assertNotIn(first_name.encode("utf-8"), second.content)
+            self.assertNotEqual(first.content, second.content)
+        finally:
+            cabinet_module.html_to_pdf = original_convert
+            settings.pdf_enabled = original_pdf
+
 
 if __name__ == "__main__":
     unittest.main()
