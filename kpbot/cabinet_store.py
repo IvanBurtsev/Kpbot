@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
+import threading
 import uuid
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -177,6 +178,11 @@ def _number(value: object, default: str = "0") -> str:
         return default
 
 
+# Схема на файл — один раз за жизнь процесса (см. CabinetStore.init_schema).
+_INIT_LOCK = threading.Lock()
+_INITIALIZED: set[str] = set()
+
+
 class CabinetStore:
     """SQLite-хранилище ЛК: компании, пользователи, корзина, заказы."""
 
@@ -191,25 +197,34 @@ class CabinetStore:
         return conn
 
     def init_schema(self) -> None:
-        with closing(self._connect()) as conn, conn:
-            conn.executescript(SCHEMA)
-            # базы, созданные до появления поля, получают его мягкой миграцией
-            try:
-                conn.execute("ALTER TABLE cabinet_users ADD COLUMN password_changed_at TEXT")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                conn.execute("ALTER TABLE cabinet_orders ADD COLUMN quote_id TEXT")
-            except sqlite3.OperationalError:
-                pass
-            # единица измерения нужна в счёте/УПД: без неё документ формально
-            # неполный, а старая схема её не хранила
-            try:
-                conn.execute(
-                    "ALTER TABLE cabinet_order_lines ADD COLUMN unit TEXT NOT NULL DEFAULT ''"
-                )
-            except sqlite3.OperationalError:
-                pass
+        # Схема на файл применяется один раз за жизнь процесса. Без этого
+        # каждый вызов (а их на страницу несколько) гонял весь DDL и ALTER,
+        # брал блокировку записи и мог дать «database is locked» под нагрузкой.
+        key = str(self.path.resolve())
+        with _INIT_LOCK:
+            if key in _INITIALIZED and self.path.exists():
+                return
+            _INITIALIZED.discard(key)
+            with closing(self._connect()) as conn, conn:
+                conn.executescript(SCHEMA)
+                # базы, созданные до появления поля, получают его мягкой миграцией
+                try:
+                    conn.execute("ALTER TABLE cabinet_users ADD COLUMN password_changed_at TEXT")
+                except sqlite3.OperationalError:
+                    pass
+                try:
+                    conn.execute("ALTER TABLE cabinet_orders ADD COLUMN quote_id TEXT")
+                except sqlite3.OperationalError:
+                    pass
+                # единица измерения нужна в счёте/УПД: без неё документ формально
+                # неполный, а старая схема её не хранила
+                try:
+                    conn.execute(
+                        "ALTER TABLE cabinet_order_lines ADD COLUMN unit TEXT NOT NULL DEFAULT ''"
+                    )
+                except sqlite3.OperationalError:
+                    pass
+            _INITIALIZED.add(key)
 
     # ---------- компании ----------
 
