@@ -35,10 +35,18 @@ def _csrf(html: str) -> str:
 
 
 def _flash(response) -> str:
-    from urllib.parse import unquote
+    from urllib.parse import unquote_plus
 
     match = re.search(r"flash=([^&]+)", response.headers.get("location", ""))
-    return unquote(match.group(1)) if match else ""
+    return unquote_plus(match.group(1)) if match else ""
+
+
+def _error(response) -> str:
+    """Отказ приходит красным сообщением `error=`, а не зелёным `flash=`."""
+    from urllib.parse import unquote_plus
+
+    match = re.search(r"error=([^&]+)", response.headers.get("location", ""))
+    return unquote_plus(match.group(1)) if match else ""
 
 
 class PricesPageTest(unittest.TestCase):
@@ -80,13 +88,13 @@ class PricesPageTest(unittest.TestCase):
             "vat.csv", "SKU;Наименование;Ед.;Цена с НДС\nD1;Розетка;шт;315\n".encode()
         )
         self.assertEqual(response.status_code, 303)
-        self.assertIn("НДС", _flash(response))
+        self.assertIn("НДС", _error(response))
 
     def test_illegal_vat_rate_in_price_is_rejected(self) -> None:
         response = self._upload(
             "vat20.csv", "SKU;Наименование;Ед.;Цена;Ставка НДС\nV1;Товар;шт;100;20\n".encode()
         )
-        self.assertIn("не применяется", _flash(response))
+        self.assertIn("не применяется", _error(response))
 
     def test_legal_vat_rate_is_kept(self) -> None:
         self._upload(
@@ -99,7 +107,7 @@ class PricesPageTest(unittest.TestCase):
         response = self._upload(
             "usd.csv", "SKU;Наименование;Ед.;Цена;Валюта\nX1;Товар;шт;10;USD\n".encode()
         )
-        self.assertIn("валюте", _flash(response))
+        self.assertIn("валюте", _error(response))
 
     def test_duplicate_sku_keeps_last_row(self) -> None:
         self._upload(
@@ -113,15 +121,15 @@ class PricesPageTest(unittest.TestCase):
         response = self._upload(
             "noprice.csv", "Код;Наименование;Количество\nA;Товар;5\n".encode()
         )
-        self.assertIn("шапка", _flash(response))
+        self.assertIn("шапка", _error(response))
 
     def test_empty_price_is_refused(self) -> None:
         response = self._upload("empty.csv", "SKU;Наименование;Ед.;Цена\n".encode())
-        self.assertIn("пуст", _flash(response))
+        self.assertIn("пуст", _error(response))
 
     def test_wrong_extension_is_refused(self) -> None:
         response = self._upload("price.txt", b"x")
-        self.assertIn("xlsx", _flash(response))
+        self.assertIn("xlsx", _error(response))
 
     def test_too_big_file_gets_russian_message(self) -> None:
         big = "SKU;Наименование;Ед.;Цена\n".encode() + b"Z;T;u;1\n" * 400_000
@@ -215,6 +223,26 @@ class PricesPageTest(unittest.TestCase):
 
     # ---------- остатки ----------
 
+    def test_suggestion_price_is_russian_formatted(self) -> None:
+        """Подсказка в карточке показывает деньги как весь интерфейс: 34,50 ₽."""
+        self._upload(
+            "hint.csv", "Код;Наименование;Ед.;Цена\nH-1;Подсказка для карточки;шт;34,5\n".encode()
+        )
+        data = self.client.get("/ui/prices/search", params={"q": "подсказка"}).json()
+        self.assertTrue(data, "подсказка пуста")
+        self.assertEqual(data[0]["price"], "34,50 ₽")
+
+    def test_suggestion_finds_by_article(self) -> None:
+        """Поле обещает «артикул или название»: код должен находиться в подсказке."""
+        self._upload(
+            "code.csv", "Код;Наименование;Ед.;Цена\nSKU-777;Товар по коду;шт;5\n".encode()
+        )
+        by_prefix = self.client.get("/ui/prices/search", params={"q": "sku-7"}).json()
+        self.assertTrue(by_prefix, "подсказка не нашла позицию по коду")
+        self.assertEqual(by_prefix[0]["sku"], "SKU-777")
+        exact = self.client.get("/ui/prices/search", params={"q": "SKU-777"}).json()
+        self.assertEqual(exact[0]["sku"], "SKU-777")
+
     def test_stock_upload_and_bad_stock_file(self) -> None:
         good = self._upload(
             "stock.csv", "Артикул;Остаток;Единица\nA1;10;шт\n".encode(), url="/ui/prices/stock"
@@ -222,7 +250,93 @@ class PricesPageTest(unittest.TestCase):
         self.assertEqual(good.status_code, 303)
         self.assertGreaterEqual(store.stock_count(), 1)
         bad = self._upload("bad.csv", "Артикул;Единица\nA1;шт\n".encode(), url="/ui/prices/stock")
-        self.assertIn("количеств", _flash(bad).lower())
+        self.assertIn("количеств", _error(bad).lower())
+
+    def test_stock_upload_asks_confirmation(self) -> None:
+        """Остатки заменяются целиком: один клик не должен стирать их молча."""
+        page = self.client.get("/ui/prices").text
+        block = page.split('action="/ui/prices/stock"', 1)[1][:300]
+        self.assertIn("data-confirm", block)
+        self.assertIn("заменены", block)
+
+
+class PricesFeedbackTest(unittest.TestCase):
+    """Отказ — красным, замечание — жёлтым, успех — зелёным."""
+
+    def setUp(self) -> None:
+        self.client = TestClient(app, follow_redirects=False)
+        self.client.post("/ui/login", data={"password": "test-pass"})
+        self.saved_items = store.price_items()
+        self.token = _csrf(self.client.get("/ui/prices").text)
+
+    def tearDown(self) -> None:
+        store.replace_price_items(self.saved_items)
+
+    def _upload(self, name: str, content: bytes, url: str = "/ui/prices/upload"):
+        return self.client.post(
+            url,
+            data={"csrf_token": self.token},
+            files={"file": (name, content, "application/octet-stream")},
+            follow_redirects=False,
+        )
+
+    def test_refusal_is_red_not_green(self) -> None:
+        response = self._upload("bad.csv", "Код;Наименование;Количество\nA;T;5\n".encode())
+        self.assertIn("error=", response.headers["location"])
+        page = self.client.get(response.headers["location"]).text
+        self.assertIn('class="error"', page)
+        self.assertNotIn('class="ok"', page)
+
+    def test_success_is_green(self) -> None:
+        response = self._upload("ok.csv", "Код;Наименование;Цена\nA;Товар;10\n".encode())
+        self.assertIn("flash=", response.headers["location"])
+        page = self.client.get(response.headers["location"]).text
+        self.assertIn('class="ok"', page)
+        self.assertIn("прайс обновлён: 1", page)
+
+    def test_skipped_rows_are_reported_not_hidden(self) -> None:
+        """Две строки, одну из которых нельзя посчитать: об этом надо сказать."""
+        response = self._upload(
+            "skips.csv",
+            "Код;Наименование;Цена\nA;Хорошая;10\nB;Битая;дорого\n".encode(),
+        )
+        from urllib.parse import unquote_plus
+
+        warning = unquote_plus(response.headers["location"].split("warning=", 1)[-1])
+        self.assertIn("пропущено: 1", warning)
+        page = self.client.get(response.headers["location"]).text
+        self.assertIn('class="warn"', page)
+        self.assertIn("пропущено: 1", page)
+
+    def test_duplicates_are_reported(self) -> None:
+        response = self._upload(
+            "dups.csv", "Код;Наименование;Цена\nD;Первый;10\nD;Второй;20\n".encode()
+        )
+        from urllib.parse import unquote_plus
+
+        warning = unquote_plus(response.headers["location"].split("warning=", 1)[-1])
+        self.assertIn("повторяющихся артикулов: 1", warning)
+
+    def test_export_does_not_create_formulas(self) -> None:
+        """Имя из файла клиента «=1+1» не должно стать формулой в Excel."""
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        self._upload("f.csv", "Код;Наименование;Цена\nQ-1;=1+1;10\nQ-2;+7 900;20\n".encode())
+        response = self.client.get("/ui/prices/export.xlsx")
+        book = load_workbook(BytesIO(response.content))
+        cells = {cell.value for row in book.active.iter_rows() for cell in row}
+        self.assertIn("'=1+1", cells, "формула не обезврежена")
+        self.assertIn("'+7 900", cells)
+        self.assertNotIn("=1+1", cells)
+
+    def test_long_search_query_is_truncated(self) -> None:
+        """Запрос на килобайты не должен раздувать ссылки пагинации."""
+        page = self.client.get("/ui/prices", params={"q": "я" * 500}).text
+        match = re.search(r'name="q" value="([^"]*)"', page)
+        self.assertIsNotNone(match)
+        self.assertEqual(len(match.group(1)), 100)
 
 
 if __name__ == "__main__":

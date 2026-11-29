@@ -55,8 +55,8 @@ from .pipeline import (
     legacy_vat_rates,
     rfq_lines,
 )
-from .pricelist import load_price_items, load_stock_items, merge_prices
-from .render import render_template
+from .pricelist import load_price_items_report, load_stock_items, merge_prices
+from .render import render_template, rub
 from .report import build_pilot_report
 from .security import (
     CSRF_FIELD,
@@ -981,14 +981,16 @@ def ui_pilot_report(request: Request, days: str = "30"):
 
 
 @app.get("/ui/prices", response_class=HTMLResponse)
-def ui_prices(request: Request, q: str = "", flash: str = ""):
+def ui_prices(request: Request, q: str = "", flash: str = "", error: str = "", warning: str = ""):
     """Прайс: сколько позиций, когда обновляли, поиск и загрузка файла."""
     if not is_authenticated(request):
         return login_redirect(request)
     user = current_user(request)
     items = store.price_items()
     # «ё» и «е» — одна буква для поиска: иначе «елка» не находит «Ёлку».
-    query = q.strip().lower().replace("ё", "е")
+    # Длина ограничена как в очереди заявок: адрес с запросом на килобайты
+    # раздувает ссылки пагинации и ничего не находит всё равно.
+    query = q.strip()[:100].lower().replace("ё", "е")
     if query:
         items = [
             item
@@ -1010,6 +1012,9 @@ def ui_prices(request: Request, q: str = "", flash: str = ""):
     start = (page_number - 1) * page_size
     shown_items = items[start : start + page_size]
     stock_rows = sorted(store.stock_map().values(), key=lambda row: str(row.get("sku") or ""))
+    # error — отказ (битый файл, чужая валюта, лимит), warning — замечание
+    # (пропущенные строки прайса), flash — «готово». Раньше всё печаталось
+    # зелёным «ok», и отказ выглядел как успех.
     return page(
         "prices.html",
         request,
@@ -1024,11 +1029,13 @@ def ui_prices(request: Request, q: str = "", flash: str = ""):
         shown=len(shown_items),
         page_number=page_number,
         pages=pages,
-        query=q.strip(),
+        query=q.strip()[:100],
         updated_at=store.price_updated_at(),
         can_edit=is_admin_request(request),
         one_c_configured=bool(settings.one_c_base_url),
         flash=flash[:200],
+        error=error[:300],
+        warning=warning[:300],
     )
 
 
@@ -1072,19 +1079,15 @@ async def ui_prices_upload(request: Request):
 
     upload = form.get("file")
     if not isinstance(upload, StarletteUploadFile):
-        return RedirectResponse("/ui/prices?flash=файл+не+выбран", status_code=status.HTTP_303_SEE_OTHER)
+        return _prices_error("файл не выбран")
 
     filename = (upload.filename or "").lower()
     if not filename.endswith((".xlsx", ".csv")):
-        return RedirectResponse(
-            f"/ui/prices?flash={quote('поддерживаются .xlsx и .csv')}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return _prices_error("поддерживаются .xlsx и .csv")
 
     raw = await upload.read(settings.max_upload_bytes + 1)
     if len(raw) > settings.max_upload_bytes:
-        return RedirectResponse(
-            f"/ui/prices?flash={quote(_file_too_big())}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return _prices_error(_file_too_big())
 
     suffix = ".xlsx" if filename.endswith(".xlsx") else ".csv"
     temp_path = _upload_temp(suffix, "price")
@@ -1092,30 +1095,39 @@ async def ui_prices_upload(request: Request):
     try:
         # Разбор XLSX на 10 000 строк — секунды. В общем потоке событий он
         # останавливал бы весь интерфейс, включая очередь на главной.
-        items = await run_in_threadpool(
-            load_price_items,
+        report = await run_in_threadpool(
+            load_price_items_report,
             temp_path,
             prices_include_vat=pipeline.calc().prices_include_vat,
         )
     except ValidationError as exc:
         temp_path.unlink(missing_ok=True)
-        return RedirectResponse(f"/ui/prices?flash={quote(str(exc))}", status_code=status.HTTP_303_SEE_OTHER)
+        return _prices_error(str(exc))
     except Exception as exc:  # noqa: BLE001 - файл клиента может быть любым
         temp_path.unlink(missing_ok=True)
         log.warning("прайс не разобран: %s", exc)
-        return RedirectResponse(
-            f"/ui/prices?flash={quote('файл не разобран: ' + str(exc)[:120])}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return _prices_error("файл не разобран: " + str(exc)[:120])
 
     try:
-        count = store.replace_price_items(items)
+        count = store.replace_price_items(report.items)
     finally:
         # Файл удаляем и при сбое записи: иначе копия прайса остаётся в data/
         # навсегда и занимает место.
         temp_path.unlink(missing_ok=True)
-    store.log_event("price_upload", actor_of(request), f"позиций {count}, файл {filename}")
-    flash = f"прайс обновлён: {count} позиций"
-    return RedirectResponse(f"/ui/prices?flash={quote(flash)}", status_code=status.HTTP_303_SEE_OTHER)
+    store.log_event("price_upload", actor_of(request), f"позиций {count}, файл {filename[:120]}")
+    # Строки, которые не попали в прайс, называем вслух: иначе «обновлено: 54»
+    # скрывает, что одна позиция исчезла и заявки по ней станут «не найдено».
+    notes = []
+    if report.duplicates:
+        notes.append(
+            f"повторяющихся артикулов: {report.duplicates} — оставлена последняя строка"
+        )
+    if report.skipped_prices:
+        notes.append(f"строк с нечитаемой ценой пропущено: {report.skipped_prices}")
+    return _prices_page(
+        flash=f"прайс обновлён: {count} позиций",
+        warning="; ".join(notes),
+    )
 
 
 # ---------- админка ----------
@@ -1287,8 +1299,8 @@ async def ui_setup_price(request: Request):
     try:
         # Разбор файла — тяжёлая синхронная работа; в общем потоке событий она
         # блокировала бы интерфейс на всё время чтения прайса.
-        items = await run_in_threadpool(
-            load_price_items,
+        report = await run_in_threadpool(
+            load_price_items_report,
             temp_path,
             prices_include_vat=pipeline.calc().prices_include_vat,
         )
@@ -1300,12 +1312,21 @@ async def ui_setup_price(request: Request):
         log.warning("прайс в визарде не разобран: %s", exc)
         return setup_error_page(request, "файл не разобран: " + str(exc)[:120])
     try:
-        count = store.replace_price_items(items)
+        count = store.replace_price_items(report.items)
     finally:
         temp_path.unlink(missing_ok=True)
-    store.log_event("setup_price", actor_of(request), f"позиций {count}, файл {filename}")
+    store.log_event("setup_price", actor_of(request), f"позиций {count}, файл {filename[:120]}")
+    flash = f"шаг 2 готов: прайс {count} позиций"
+    # Молча потерянные строки — это «заявка не найдена» на следующем шаге.
+    notes = []
+    if report.duplicates:
+        notes.append(f"повторяющихся артикулов: {report.duplicates} (оставлена последняя строка)")
+    if report.skipped_prices:
+        notes.append(f"строк с нечитаемой ценой пропущено: {report.skipped_prices}")
+    if notes:
+        flash += ". " + "; ".join(notes)
     return RedirectResponse(
-        f"/ui/setup?flash={quote(f'шаг 2 готов: прайс {count} позиций')}", status_code=status.HTTP_303_SEE_OTHER
+        f"/ui/setup?flash={quote(flash)}", status_code=status.HTTP_303_SEE_OTHER
     )
 
 
@@ -2155,9 +2176,32 @@ async def ui_prices_search(request: Request, q: str = "", limit: int = 20):
         # Сборка индекса на 10 000 позиций — около секунды; в общем потоке
         # событий она подвешивала бы всю очередь, пока менеджер печатает.
         index = pipeline.price_index()
+        # Поле в карточке обещает «артикул или название», а индекс ищет по
+        # названию: «E-1» в подсказке не находило ничего, хотя сохранение того
+        # же кода работало. Совпадение по коду добавляем сами — он точный.
+        lowered = query.casefold()
+        matches: list[tuple[object, float]] = []
+        seen: set[str] = set()
+        for item in index.items:
+            code = item.sku.casefold()
+            if code == lowered or code.startswith(lowered):
+                matches.append((item, 1.0 if code == lowered else 0.9))
+                seen.add(item.sku)
+        for item, score in index.top(query, size):
+            if item.sku not in seen:
+                matches.append((item, score))
+                seen.add(item.sku)
+        matches.sort(key=lambda pair: -pair[1])
         return [
-            {"sku": item.sku, "name": item.name, "unit": item.unit, "price": str(item.price)}
-            for item, _score in index.top(query, size)
+            {
+                "sku": item.sku,
+                "name": item.name,
+                "unit": item.unit,
+                # Цена в подсказке — как в карточке и прайсе: «34,50 ₽», а не
+                # «34.5». Подсказка — это тоже деньги, которые человек читает.
+                "price": f"{rub(item.price)} ₽",
+            }
+            for item, _score in matches[:size]
         ]
 
     return JSONResponse(await run_in_threadpool(search))
@@ -2177,18 +2221,14 @@ async def ui_prices_stock(request: Request):
 
     upload = form.get("file")
     if not isinstance(upload, StarletteUploadFile) or not upload.filename:
-        return RedirectResponse("/ui/prices?flash=файл+не+выбран", status_code=status.HTTP_303_SEE_OTHER)
+        return _prices_error("файл не выбран")
 
     filename = (upload.filename or "").lower()
     if not filename.endswith((".xlsx", ".csv")):
-        return RedirectResponse(
-            f"/ui/prices?flash={quote('нужен .xlsx или .csv')}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return _prices_error("нужен .xlsx или .csv")
     raw = await upload.read(settings.max_upload_bytes + 1)
     if len(raw) > settings.max_upload_bytes:
-        return RedirectResponse(
-            f"/ui/prices?flash={quote(_file_too_big())}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return _prices_error(_file_too_big())
 
     suffix = ".xlsx" if filename.endswith(".xlsx") else ".csv"
     temp_path = _upload_temp(suffix, "stock")
@@ -2197,22 +2237,17 @@ async def ui_prices_stock(request: Request):
         items = await run_in_threadpool(load_stock_items, temp_path)
     except ValidationError as exc:
         temp_path.unlink(missing_ok=True)
-        return RedirectResponse(f"/ui/prices?flash={quote(str(exc))}", status_code=status.HTTP_303_SEE_OTHER)
+        return _prices_error(str(exc))
     except Exception as exc:  # noqa: BLE001 - файл клиента может быть любым
         # Битый файл — не повод оставлять его копию в data/ навсегда.
         temp_path.unlink(missing_ok=True)
         log.warning("остатки не разобраны: %s", exc)
-        return RedirectResponse(
-            f"/ui/prices?flash={quote('файл не разобран: ' + str(exc)[:120])}",
-            status_code=status.HTTP_303_SEE_OTHER,
-        )
+        return _prices_error("файл не разобран: " + str(exc)[:120])
 
     count = store.replace_stock(items)
     temp_path.unlink(missing_ok=True)
-    store.log_event("stock_upload", actor_of(request), f"позиций {count}, файл {filename}")
-    return RedirectResponse(
-        f"/ui/prices?flash={quote(f'остатки обновлены: {count} позиций')}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    store.log_event("stock_upload", actor_of(request), f"позиций {count}, файл {filename[:120]}")
+    return _prices_flash(f"остатки обновлены: {count} позиций")
 
 
 def _file_too_big() -> str:
@@ -2221,10 +2256,27 @@ def _file_too_big() -> str:
     return f"файл больше {megabytes:g} МБ — уменьшите файл"
 
 
+def _prices_page(
+    *, flash: str = "", error: str = "", warning: str = ""
+) -> RedirectResponse:
+    """Возврат на прайс: «готово» — зелёным, отказ — красным, замечание — жёлтым."""
+    params = []
+    if flash:
+        params.append(f"flash={quote(flash[:300])}")
+    if error:
+        params.append(f"error={quote(error[:300])}")
+    if warning:
+        params.append(f"warning={quote(warning[:300])}")
+    url = "/ui/prices" + ("?" + "&".join(params) if params else "")
+    return RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
+
+
 def _prices_flash(message: str) -> RedirectResponse:
-    return RedirectResponse(
-        f"/ui/prices?flash={quote(message[:200])}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return _prices_page(flash=message)
+
+
+def _prices_error(message: str) -> RedirectResponse:
+    return _prices_page(error=message)
 
 
 @app.post("/ui/prices/from-1c")
@@ -2235,11 +2287,11 @@ async def ui_prices_from_1c(request: Request):
         return denied
     await verified_form(request)
     if not settings.one_c_base_url:
-        return _prices_flash("1С не настроена: заполните KPBOT_ONE_C_* в .env")
+        return _prices_error("1С не настроена: заполните KPBOT_ONE_C_* в .env")
     try:
         incoming = await run_in_threadpool(lambda: client_from_settings(settings).prices())
     except OneCError as exc:
-        return _prices_flash(f"1С: {exc}")
+        return _prices_error(f"1С: {exc}")
     items, changed = merge_prices(store.price_items(), incoming)
     count = store.replace_price_items(items)
     store.log_event("price_from_1c", actor_of(request), f"изменено {changed}, всего {count}")
@@ -2254,11 +2306,11 @@ async def ui_prices_stock_1c(request: Request):
         return denied
     await verified_form(request)
     if not settings.one_c_base_url:
-        return _prices_flash("1С не настроена: заполните KPBOT_ONE_C_* в .env")
+        return _prices_error("1С не настроена: заполните KPBOT_ONE_C_* в .env")
     try:
         rows = await run_in_threadpool(lambda: client_from_settings(settings).stock_auto())
     except OneCError as exc:
-        return _prices_flash(f"1С: {exc}")
+        return _prices_error(f"1С: {exc}")
     count = store.replace_stock(rows)
     store.log_event("stock_from_1c", actor_of(request), f"позиций {count}")
     return _prices_flash(f"остатки из 1С: {count} позиций")

@@ -6,6 +6,7 @@ import csv
 import io
 import logging
 import sys
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -170,6 +171,18 @@ def _vat_cell(item: PriceItem) -> str:
     return f"{item.vat_rate * 100:.0f}"
 
 
+# Ячейка, которая начинается с «= + - @», в Excel становится формулой. Название
+# позиции приходит из файла клиента (1С, чужая выгрузка), поэтому такое имя не
+# текст, а исполняемое выражение: при открытии выгруженного прайса Excel его
+# посчитает. Апостроф в начале — тот же приём, что в выгрузке заявки.
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_cell(value: object) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text.startswith(_FORMULA_START) else text
+
+
 def write_csv(path: Path, items: list[PriceItem] | None = None) -> Path:
     items = items or default_price_items()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -178,7 +191,14 @@ def write_csv(path: Path, items: list[PriceItem] | None = None) -> Path:
         writer.writerow(COLUMNS)
         for item in items:
             writer.writerow(
-                [item.sku, item.name, item.unit, str(item.price), item.currency, _vat_cell(item)]
+                [
+                    _safe_cell(item.sku),
+                    _safe_cell(item.name),
+                    _safe_cell(item.unit),
+                    str(item.price),
+                    item.currency,
+                    _vat_cell(item),
+                ]
             )
     return path
 
@@ -200,7 +220,14 @@ def write_xlsx(path: Path, items: list[PriceItem] | None = None) -> Path:
         cell.font = Font(bold=True)
     for item in items:
         ws.append(
-            [item.sku, item.name, item.unit, float(item.price), item.currency, _vat_cell(item)]
+            [
+                _safe_cell(item.sku),
+                _safe_cell(item.name),
+                _safe_cell(item.unit),
+                float(item.price),
+                item.currency,
+                _vat_cell(item),
+            ]
         )
 
     widths = {"A": 12, "B": 46, "C": 12, "D": 12, "E": 10, "F": 13}
@@ -375,9 +402,33 @@ def _looks_like_header(row: list[object] | None) -> bool:
     return hits >= 2
 
 
+@dataclass(frozen=True)
+class PriceLoadReport:
+    """Что получилось из файла прайса, кроме самих позиций.
+
+    Битая цена и повтор артикула не роняют загрузку (иначе один плохой рядок
+    терял весь прайс), но и молчать о них нельзя: менеджер видит «обновлено:
+    54» и не знает, что одна позиция исчезла и заявки по ней станут «не
+    найдено». Поэтому счётчики едут на страницу вместе с результатом.
+    """
+
+    items: list[PriceItem]
+    duplicates: int = 0
+    skipped_prices: int = 0
+
+
 def load_price_items(
     path: Path, *, max_rows: int = 100_000, prices_include_vat: bool = False
 ) -> list[PriceItem]:
+    """Позиции прайса — без отчёта о пропущенных строках."""
+    return load_price_items_report(
+        path, max_rows=max_rows, prices_include_vat=prices_include_vat
+    ).items
+
+
+def load_price_items_report(
+    path: Path, *, max_rows: int = 100_000, prices_include_vat: bool = False
+) -> PriceLoadReport:
     """Читает прайс из CSV (; или ,) или XLSX.
 
     Понимает как наш шаблон (SKU/Наименование/Ед./Цена), так и выгрузку из 1С
@@ -492,7 +543,9 @@ def load_price_items(
     if not items:
         raise ValidationError("прайс-лист пуст или не распознан")
     # Порядок строк прайса не важен, но стабильный порядок упрощает тесты и diff.
-    return list(by_sku.values())
+    return PriceLoadReport(
+        items=list(by_sku.values()), duplicates=duplicates, skipped_prices=skipped_prices
+    )
 
 
 _RUBLE_MARKS = {"", "rub", "rur", "руб", "руб.", "р", "₽", "643"}

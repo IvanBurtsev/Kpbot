@@ -57,13 +57,16 @@ class PriceUploadTest(unittest.TestCase):
     def test_broken_file_keeps_old_list(self) -> None:
         login(self.client)
         token = csrf(self.client)
+        before = store.price_count()
         response = self.client.post(
             "/ui/prices/upload",
             data={"csrf_token": token},
             files={"file": ("price.csv", b"\xff\xfe not a price list", "text/csv")},
         )
         self.assertEqual(response.status_code, 303)
-        self.assertIn("flash=", response.headers["location"])
+        # Отказ показывается красным сообщением, а не зелёным «готово».
+        self.assertIn("error=", response.headers["location"])
+        self.assertEqual(store.price_count(), before, "битый файл заменил прайс")
 
     def test_manager_cannot_upload(self) -> None:
         user_store = Store(settings.db_path)
