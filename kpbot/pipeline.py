@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import logging
 import re
+import sqlite3
 import time
 import uuid
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -192,9 +193,16 @@ class Pipeline:
 
     # ---------- приём письма ----------
 
-    def process_eml_bytes(self, raw: bytes, *, actor: str = "system") -> IngestResult:
+    def process_eml_bytes(
+        self, raw: bytes, *, actor: str = "system", source_name: str = ""
+    ) -> IngestResult:
+        """Разбирает письмо или текстовый файл с заявкой.
+
+        source_name — имя загруженного файла: у обычного .txt нет ни темы, ни
+        отправителя, и без него строка очереди была бы пустой ссылкой.
+        """
         parsed = parse_eml(raw)
-        return self._process(parsed, actor=actor)
+        return self._process(parsed, actor=actor, source_name=source_name)
 
     def process_text(
         self,
@@ -244,21 +252,40 @@ class Pipeline:
         )
         return lines, quote, is_request
 
-    def _process(self, parsed: ParsedEmail, *, actor: str) -> IngestResult:
+    def _duplicate_result(self, rfq_id: str) -> IngestResult:
+        """Ответ на повторно присланное письмо: существующая заявка, без второго разбора."""
+        rfq = self.store.get_rfq(rfq_id) or {}
+        quote = self.store.get_quote(rfq_id) or {}
+        return IngestResult(
+            rfq_id=rfq_id,
+            status=str(rfq.get("status", "unknown")),
+            lines=len(rfq.get("lines", [])),
+            matched=sum(1 for ln in rfq.get("lines", []) if ln["status"] == "ok"),
+            total=str(quote.get("total", "0.00")),
+            duplicate=True,
+        )
+
+    def _process(
+        self, parsed: ParsedEmail, *, actor: str, source_name: str = ""
+    ) -> IngestResult:
         self.ensure_price_list()
+
+        # Текстовый файл без заголовков письма: ни темы, ни адреса отправителя.
+        # Без подстановки строка очереди была бы пустой ссылкой, а в карточке
+        # «От кого» и «Кому» — пусто без объяснения. Врать адресом нельзя:
+        # «загрузка с компьютера» честно говорит, что ответить не на что.
+        if not parsed.sender and not parsed.subject:
+            parsed = replace(
+                parsed,
+                sender="загрузка с компьютера",
+                subject=source_name.strip()[:200] or "Заявка из текстового файла",
+            )
+        elif not parsed.subject:
+            parsed = replace(parsed, subject="Без темы")
 
         existing = self.store.find_rfq_by_message(parsed.message_id)
         if existing:
-            rfq = self.store.get_rfq(existing) or {}
-            quote = self.store.get_quote(existing) or {}
-            return IngestResult(
-                rfq_id=existing,
-                status=str(rfq.get("status", "unknown")),
-                lines=len(rfq.get("lines", [])),
-                matched=sum(1 for ln in rfq.get("lines", []) if ln["status"] == "ok"),
-                total=str(quote.get("total", "0.00")),
-                duplicate=True,
-            )
+            return self._duplicate_result(existing)
 
         rfq_id = uuid.uuid4().hex
         started = time.perf_counter()
@@ -268,16 +295,26 @@ class Pipeline:
 
         status = status_for(quote)
 
-        self.store.save_rfq(
-            rfq_id=rfq_id,
-            message_id=parsed.message_id,
-            sender=parsed.sender,
-            subject=parsed.subject,
-            received_at=parsed.received_at,
-            status=status.value,
-            raw_text=parsed.text[: self.cfg.max_email_text_chars],
-            lines=lines,
-        )
+        try:
+            self.store.save_rfq(
+                rfq_id=rfq_id,
+                message_id=parsed.message_id,
+                sender=parsed.sender,
+                subject=parsed.subject,
+                received_at=parsed.received_at,
+                status=status.value,
+                raw_text=parsed.text[: self.cfg.max_email_text_chars],
+                lines=lines,
+            )
+        except sqlite3.IntegrityError:
+            # Письмо пришло дважды одновременно: два запроса (или опрос почты и
+            # ручная загрузка) успели пройти проверку по message_id до записи.
+            # UNIQUE INDEX не даёт создать дубль — второй запрос должен получить
+            # ту же карточку, а не страницу «внутренняя ошибка» с кодом 500.
+            existing = self.store.find_rfq_by_message(parsed.message_id)
+            if existing:
+                return self._duplicate_result(existing)
+            raise
         quote_id = uuid.uuid4().hex
         self.store.save_quote(quote_id, rfq_id, quote)
         self._record_llm_usage(rfq_id)

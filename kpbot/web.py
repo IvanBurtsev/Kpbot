@@ -25,6 +25,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, UploadFile, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -550,6 +552,35 @@ def login_redirect(request: Request) -> RedirectResponse:
     return RedirectResponse("/ui/login", status_code=status.HTTP_303_SEE_OTHER)
 
 
+@app.exception_handler(RequestValidationError)
+async def ui_validation_error(request: Request, exc: RequestValidationError):
+    """Ошибка разбора запроса: на странице интерфейса — страница, в API — JSON.
+
+    FastAPI по умолчанию отвечает браузеру JSON вида
+    `{"detail":[{"loc":["body","file"],"msg":"Field required"}]}`. Человек,
+    отправивший форму без файла, видел техническую строку вместо подсказки,
+    а страница теряла шапку, меню и фильтры. Для /ui отдаём обычную страницу
+    «Заявки» с понятным текстом; поля с ошибкой пишем в журнал, но не в ответ:
+    в `input` у FastAPI бывает значение из формы, а это ПДн.
+    """
+    if not request.url.path.startswith("/ui"):
+        return await request_validation_exception_handler(request, exc)
+    fields = ", ".join(
+        ".".join(str(part) for part in error.get("loc", ()) if part not in ("body", "path", "query"))
+        for error in exc.errors()
+    )
+    log.warning(
+        "неверные данные запроса %s %s: %s", request.method, request.url.path, fields[:200]
+    )
+    if not is_authenticated(request):
+        return page("login.html", request, code=422, error="неверные данные запроса")
+    if request.url.path == "/ui/upload":
+        detail = "выберите файл .eml или .txt"
+    else:
+        detail = "неверные данные запроса — обновите страницу и повторите"
+    return inbox_error_page(request, code=422, error=detail)
+
+
 @app.exception_handler(HTTPException)
 @app.exception_handler(StarletteHTTPException)
 async def ui_http_error(request: Request, exc: StarletteHTTPException):
@@ -789,7 +820,7 @@ async def ui_logout(request: Request):
 
 
 @app.post("/ui/upload")
-async def ui_upload(request: Request, file: UploadFile):
+async def ui_upload(request: Request, file: UploadFile | None = None):
     if not is_authenticated(request):
         return login_redirect(request)
     form = await request.form()
@@ -798,7 +829,17 @@ async def ui_upload(request: Request, file: UploadFile):
     if not limiter.allow(f"upload:{rate_key(request)}"):
         return PlainTextResponse("слишком много загрузок", status_code=429)
 
-    filename = (file.filename or "").lower()
+    # Поле необязательное на уровне маршрута: иначе FastAPI отвечал JSON-ошибкой
+    # 422 вместо страницы. Пустое имя файла — это «файл не выбран», а не «не тот
+    # формат»: браузер с отключённым JS и отправка формы Enter'ом шлют именно это.
+    raw_name = (file.filename or "").strip() if file is not None else ""
+    # В письмо и очередь попадает только имя файла без каталогов: клиент может
+    # прислать «../../etc/passwd» или «C:\Users\…\заявка.eml» — это либо путь,
+    # либо мусор в теме. Регистр сохраняем: «Заявка.txt» не должен стать строчным.
+    display_name = raw_name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1][:200]
+    filename = display_name.lower()
+    if not filename:
+        return inbox_error_page(request, code=400, error="выберите файл .eml или .txt")
     if not filename.endswith((".eml", ".txt")):
         return inbox_error_page(
             request, code=400, error="поддерживаются только .eml и .txt"
@@ -809,7 +850,10 @@ async def ui_upload(request: Request, file: UploadFile):
         return inbox_error_page(request, code=413, error=_file_too_big())
     try:
         result = await run_in_threadpool(
-            pipeline.process_eml_bytes, raw, actor=actor_of(request)
+            pipeline.process_eml_bytes,
+            raw,
+            actor=actor_of(request),
+            source_name=display_name,
         )
     except NotAnRfq:
         return inbox_error_page(

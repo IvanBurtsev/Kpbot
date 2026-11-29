@@ -28,6 +28,12 @@ MAX_ATTACHMENT_TEXT = 60_000
 MAX_ATTACHMENT_ROWS = 5000
 MAX_ATTACHMENTS = 10
 _WHITESPACE = re.compile(r"[ \t\u00a0]+")
+# Заголовки, по которым видно, что перед нами письмо, а не текст заявки.
+# Список закрытый: строка «SKU: 123» в обычном текстовом файле письмом не делает.
+_EMAIL_HEADERS = (
+    b"from", b"subject", b"date", b"message-id", b"mime-version", b"content-type",
+    b"to", b"return-path", b"received", b"dkim-signature", b"delivered-to", b"reply-to",
+)
 
 
 class _HtmlText(HTMLParser):
@@ -109,11 +115,95 @@ def sender_address(value: str) -> str:
     return parsed or text
 
 
+def _has_email_headers(raw: bytes) -> bool:
+    """Файл начинается с заголовков письма (From:, Subject:, MIME-Version: …)?"""
+    head = raw[:4096]
+    if head.startswith(b"\xef\xbb\xbf"):
+        head = head[3:]
+    lines = [line.rstrip(b"\r") for line in head.split(b"\n")[:20]]
+    start = 0
+    # Письмо может начинаться с пустой строки (так бывает после сохранения из
+    # некоторых клиентов), но не может начинаться с текста заявки.
+    while start < len(lines) and not lines[start].strip() and start < 2:
+        start += 1
+    for line in lines[start:]:
+        if not line.strip():
+            return False
+        if line.split(b":", 1)[0].strip().lower() in _EMAIL_HEADERS:
+            return True
+    return False
+
+
+def _decode_plain_text(raw: bytes) -> str:
+    """Текст заявки без заголовков письма: UTF-8, затем windows-1251.
+
+    Раньше такой файл отдавался в email-парсер, который читал его как us-ascii:
+    все кириллические буквы превращались в «�», и заявка «не находилась».
+    """
+    for encoding in ("utf-8-sig", "cp1251"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace")
+
+
+def _looks_binary(text: str) -> bool:
+    """Файл переименован в .txt/.eml, но это не текст (архив, картинка, docx).
+
+    cp1251 декодирует любые байты, поэтому без проверки «заявка» из архива
+    могла бы уйти в очередь мусорными строками. Управляющие символы — надёжный
+    признак двоичных данных; 1% — с большим запасом.
+    """
+    sample = text[:20_000]
+    if not sample:
+        return False
+    control = sum(1 for char in sample if char < " " and char not in "\n\r\t")
+    return control > len(sample) * 0.01
+
+
+def _repair_decoding(part: Message, payload: str) -> str:
+    """Перекодирует часть письма, если декодер поставил символы замены."""
+    raw_payload = part.get_payload(decode=True) or b""
+    if not raw_payload:
+        return payload
+    candidates = (part.get_content_charset(), "utf-8", "cp1251")
+    for encoding in candidates:
+        if not encoding:
+            continue
+        try:
+            decoded = raw_payload.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+        if "\ufffd" not in decoded:
+            return decoded
+    return payload
+
+
 def parse_eml(raw: bytes) -> ParsedEmail:
     if not raw:
         raise ValueError("пустое письмо")
     if len(raw) > 20 * 1024 * 1024:
         raise ValueError("письмо больше 20 МБ")
+
+    message_id_auto = f"local-{hashlib.sha256(raw).hexdigest()[:32]}"
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if not _has_email_headers(raw):
+        # Заявка сохранена как обычный текст: заголовков письма нет, отправителя
+        # и темы тоже. Имя файла и подпись «загрузка с компьютера» подставит
+        # пайплайн — иначе в очереди была бы пустая строка без ссылки.
+        text = _decode_plain_text(raw)
+        if not text.strip():
+            raise ValueError("пустой файл")
+        if _looks_binary(text):
+            raise ValueError("файл не похож на текст — нужен .eml или .txt")
+        return ParsedEmail(
+            sender="",
+            subject="",
+            message_id=message_id_auto,
+            received_at=now,
+            text=text[:MAX_TEXT_CHARS],
+        )
 
     msg: Message = email.message_from_bytes(raw, policy=policy.default)
 
@@ -121,14 +211,16 @@ def parse_eml(raw: bytes) -> ParsedEmail:
     subject = str(msg.get("Subject", "")).strip()
     # hash(raw) не годится: в Python он рандомизируется на каждый процесс, и
     # после рестарта то же письмо получало новый Message-ID — дубль в очереди.
-    message_id = str(msg.get("Message-ID", "")).strip() or (
-        f"local-{hashlib.sha256(raw).hexdigest()[:32]}"
-    )
-    received_at = str(msg.get("Date", "")).strip() or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    message_id = str(msg.get("Message-ID", "")).strip() or message_id_auto
+    received_at = str(msg.get("Date", "")).strip() or now
 
     text, attachments = _extract_text(msg)
     if not text and not attachments:
         raise ValueError("в письме нет ни текста, ни разбираемых вложений")
+    if text and not attachments and _looks_binary(text):
+        # Текстовая часть — на самом деле двоичные данные (письмо собрано
+        # программой с ошибкой). Разбирать такое в позиции нельзя.
+        raise ValueError("в письме нет читаемого текста — проверьте кодировку")
 
     return ParsedEmail(
         sender=sender[:320],
@@ -276,6 +368,12 @@ def _extract_text(msg: Message) -> tuple[str, list[str]]:
             continue
         if not isinstance(payload, str):
             continue
+        if "\ufffd" in payload:
+            # Письмо без charset (или с неверным) — старые клиенты и 1С пишут
+            # windows-1251. email-парсер декодирует как us-ascii и ставит «�»:
+            # заявка приходит «нечитаемой» и не находится в прайсе. Пробуем
+            # объявленную кодировку, UTF-8 и windows-1251 — без потери букв.
+            payload = _repair_decoding(part, payload)
         if content_type == "text/plain":
             plain_parts.append(payload)
         else:

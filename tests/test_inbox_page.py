@@ -184,6 +184,44 @@ class InboxPageTest(unittest.TestCase):
         self.assertNotIn(self.foreign_id, response.text)
         self.assertNotIn("Материалы чужие", response.text)
 
+    def test_txt_upload_with_cyrillic_works(self) -> None:
+        """Текстовый файл: кириллица декодируется, имя сохраняет регистр."""
+        token = _csrf(self.client)
+        body = "Уголок монтажный 50х50 мм стальной — 10 шт".encode("utf-8")
+        response = self.client.post(
+            "/ui/upload",
+            data={"csrf_token": token},
+            files={"file": ("Заявка.txt", body, "text/plain")},
+        )
+        self.assertEqual(response.status_code, 303)
+        rfq_id = (response.headers["location"].split("?")[0]).rsplit("/", 1)[-1]
+        card = self.client.get(f"/ui/rfq/{rfq_id}")
+        self.assertEqual(card.status_code, 200)
+        self.assertIn("Заявка.txt", card.text)
+        self.assertIn("загрузка с компьютера", card.text)
+        self.assertNotIn("\ufffd", card.text)
+
+    def test_upload_without_file_is_a_page_not_json(self) -> None:
+        """Форма без файла: подсказка по-русски, а не JSON `{"detail": ...}`."""
+        token = _csrf(self.client)
+        response = self.client.post("/ui/upload", data={"csrf_token": token})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("text/html", response.headers["content-type"])
+        self.assertIn("выберите файл", response.text)
+        self.assertNotIn('"detail"', response.text)
+
+    def test_form_validation_error_is_a_page_not_json(self) -> None:
+        """Битый параметр маршрута не должен показывать браузеру JSON FastAPI."""
+        token = _csrf(self.client)
+        response = self.client.post(
+            f"/ui/rfq/{self.own_id}/lines/not-a-number/update",
+            data={"csrf_token": token, "qty": "1"},
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("text/html", response.headers["content-type"])
+        self.assertIn("неверные данные запроса", response.text)
+        self.assertNotIn('"detail"', response.text)
+
     def test_unknown_status_filter_is_reported(self) -> None:
         page = self.client.get("/ui", params={"status": "zzz"})
         self.assertEqual(page.status_code, 200)

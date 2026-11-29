@@ -214,6 +214,56 @@ class MessageIdTest(unittest.TestCase):
         self.assertEqual(first, f"local-{hashlib.sha256(raw).hexdigest()[:32]}")
 
 
+class PlainTextFileTest(unittest.TestCase):
+    """Заявка обычным .txt: без заголовков письма.
+
+    Форма принимает .eml и .txt. Для .txt email-парсер читал файл как us-ascii,
+    и все кириллические буквы становились «�» — заявка «не находилась».
+    """
+
+    TEXT = "Уголок монтажный 50х50 мм стальной — 10 шт"
+
+    def test_utf8_text_is_decoded_not_replaced(self) -> None:
+        parsed = parse_eml(self.TEXT.encode("utf-8"))
+        self.assertEqual(parsed.text.strip(), self.TEXT)
+        self.assertNotIn("\ufffd", parsed.text)
+
+    def test_windows_1251_text_is_decoded(self) -> None:
+        parsed = parse_eml(self.TEXT.encode("cp1251"))
+        self.assertEqual(parsed.text.strip(), self.TEXT)
+
+    def test_message_id_is_stable_for_same_file(self) -> None:
+        first = parse_eml(self.TEXT.encode("utf-8")).message_id
+        second = parse_eml(self.TEXT.encode("utf-8")).message_id
+        self.assertEqual(first, second, "повторная загрузка того же файла даст дубль")
+
+    def test_letter_without_charset_is_decoded(self) -> None:
+        """Старый клиент без charset пишет windows-1251: буквы не должны стать «�»."""
+        raw = (
+            b"From: a@b.ru\r\nSubject: Zayavka\r\nMessage-ID: <no-charset@b>\r\n"
+            b"Content-Type: text/plain\r\n\r\n"
+        ) + self.TEXT.encode("cp1251")
+        parsed = parse_eml(raw)
+        self.assertNotIn("\ufffd", parsed.text)
+        self.assertEqual(parsed.text.strip(), self.TEXT)
+
+    def test_binary_file_named_txt_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_eml(b"PK\x03\x04" + bytes(range(32)) * 20)
+
+    def test_headerless_file_gets_file_name_and_honest_sender(self) -> None:
+        store = Store(support.ROOT / f"plain-txt-{id(self)}.sqlite3")
+        pipeline = Pipeline(store, settings)
+        result = pipeline.process_eml_bytes(
+            self.TEXT.encode("utf-8"), actor="test", source_name="zayavka.txt"
+        )
+        row = store.get_rfq(result.rfq_id)
+        self.assertEqual(row["subject"], "zayavka.txt")
+        self.assertEqual(row["sender"], "загрузка с компьютера")
+        self.assertEqual(len(row["lines"]), 1)
+        self.assertEqual(row["lines"][0]["status"], LineStatus.OK.value)
+
+
 class OversizedQuantityTest(unittest.TestCase):
     def setUp(self) -> None:
         self.store = Store(support.ROOT / f"oversized-{id(self)}.sqlite3")

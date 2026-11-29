@@ -1482,6 +1482,16 @@ code { overflow-wrap: anywhere; }
 @media (min-width: 769px) {
   td, th { overflow-wrap: break-word; }
 
+  /* Тема — единственная колонка, куда клиент может положить длинный
+     неразрывный токен (номер заказа, ссылка, код из 200 символов).
+     `break-word` не уменьшает min-content, поэтому такая строка распирала
+     таблицу: правые колонки («Итого», «Проверить», «Статус») уезжали под
+     горизонтальную прокрутку карточки, и менеджер их не видел.
+     `anywhere` включён только для темы: остальные колонки сохраняют свою
+     естественную ширину, а слова в теме переносятся целиком. */
+  .inbox-table th:nth-child(3),
+  .inbox-table td[data-label="Тема"] { overflow-wrap: anywhere; }
+
   .workdesk { grid-template-columns: minmax(0, 1fr); }
 
   .workdesk .letter { max-height: 320px; }
