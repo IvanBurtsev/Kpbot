@@ -249,6 +249,28 @@ RFQ_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 # Адрес получателя КП. Проверяем до сборки письма: перевод строки в заголовке
 # To — это подстановка получателя (Bcc), а не «странный адрес».
 EMAIL_RE = re.compile(r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$")
+# Логин сотрудника: домен может быть и локальным («admin@local» — вход демо-стенда
+# и владельца), поэтому точку в домене здесь требовать нельзя. Ограничиваем
+# только структуру и длину: мусор в логине ломает список людей и журнал.
+LOGIN_RE = re.compile(r"^[^@\s<>,;]+@[^@\s<>,;]+$")
+
+# Названия полей реквизитов для сообщений человеку: «обрезано» без имени поля
+# ничего не объясняет, а подпись письма и вводный текст КП он ищет глазами.
+COMPANY_FIELD_LABELS = {
+    "name": "название",
+    "inn": "ИНН",
+    "kpp": "КПП",
+    "address": "адрес",
+    "phone": "телефон",
+    "email": "почта",
+    "signer": "подписант",
+    "signature": "подпись письма",
+    "kp_intro": "вводный текст КП",
+    "account": "расчётный счёт",
+    "bank": "банк",
+    "bik": "БИК",
+    "corr_account": "корр. счёт",
+}
 
 
 def ensure_rfq_id(rfq_id: str) -> str:
@@ -887,6 +909,17 @@ async def apply_company_form(form) -> str:
         if key in form
     }
     warnings: list[str] = []
+    # Поле длиннее 500 символов обрезалось молча: человек видел «сохранено», а в
+    # подписи письма и вводном тексте КП оставался обрывок.
+    cut = [
+        COMPANY_FIELD_LABELS.get(key, key)
+        for key in allowed
+        if key in form and len(str(form.get(key, "")).strip()) > 500
+    ]
+    if cut:
+        warnings.append(
+            "поля длиннее 500 символов сохранены обрезанными: " + ", ".join(cut)
+        )
 
     # Расчёт клиента: ставка, режим цен и доставка. Пишем только если поля пришли —
     # мастер подключения эти поля не отправляет и не должен сбрасывать настройки.
@@ -912,9 +945,16 @@ async def apply_company_form(form) -> str:
                         warnings.append(message)
                         log.error("настройки: %s", message)
                 else:
-                    log.warning("ставка НДС в форме вне 0..100: %r — оставляю прежнюю", raw_rate)
+                    # Молча проигнорированное поле — «сохранено», хотя не сохранилось.
+                    message = (
+                        f"ставка НДС {raw_rate[:20]} вне 0..100% — оставлена прежняя"
+                    )
+                    warnings.append(message)
+                    log.warning("настройки: %s", message)
             except (InvalidOperation, ValueError):
-                log.warning("ставка НДС в форме не число: %r — оставляю прежнюю", raw_rate)
+                message = f"ставка НДС «{raw_rate[:20]}» не число — оставлена прежняя"
+                warnings.append(message)
+                log.warning("настройки: %s", message)
     if "delivery_price" in form:
         raw_delivery = str(form.get("delivery_price", "")).strip().replace(",", ".")
         if not raw_delivery:
@@ -924,8 +964,14 @@ async def apply_company_form(form) -> str:
                 delivery = Decimal(raw_delivery)
                 if delivery >= 0:
                     values["delivery_price"] = str(delivery.quantize(Decimal("0.01")))
+                else:
+                    message = f"доставка {raw_delivery[:20]} не может быть отрицательной — оставлена прежняя"
+                    warnings.append(message)
+                    log.warning("настройки: %s", message)
             except (InvalidOperation, ValueError):
-                log.warning("доставка в форме не число: %r — оставляю прежнюю", raw_delivery)
+                message = f"доставка «{raw_delivery[:20]}» не число — оставлена прежняя"
+                warnings.append(message)
+                log.warning("настройки: %s", message)
     if "prices_include_vat" in form or "vat_mode" in form:
         values["prices_include_vat"] = "1" if str(form.get("prices_include_vat", "")) else "0"
 
@@ -1154,9 +1200,9 @@ def admin_only(request: Request):
 
 
 @app.get("/ui/settings", response_class=HTMLResponse)
-async def ui_settings(request: Request, flash: str = ""):
+async def ui_settings(request: Request, flash: str = "", warning: str = "", error: str = ""):
     """Реквизиты компании — вкладка в админке, отдельной страницы нет."""
-    return await render_admin(request, tab="company", flash=flash)
+    return await render_admin(request, tab="company", flash=flash, warning=warning, error=error)
 
 
 @app.post("/ui/settings")
@@ -1165,12 +1211,34 @@ async def ui_settings_save(request: Request):
     if denied is not None:
         return denied
     form = await verified_form(request)
+    # Обязательные поля проверяет сервер, а не только разметка: POST мимо формы
+    # (и браузер без `required`) раньше стирал название компании — оно уходит в
+    # шапку КП, счёт и УПД, — а страница при этом писала «настройки сохранены».
+    name = str(form.get("name", "")).strip()
+    email = str(form.get("email", "")).strip()
+    if not name:
+        return await render_admin(
+            request, tab="company", code=400,
+            error="название компании обязательно: без него шапка КП, счёт и УПД остаются без продавца",
+        )
+    if len(name) > 200:
+        return await render_admin(
+            request, tab="company", code=400,
+            error=f"название компании длиннее 200 символов ({len(name)}) — сократите его",
+        )
+    if email and (len(email) > 320 or not EMAIL_RE.fullmatch(email)):
+        return await render_admin(
+            request, tab="company", code=400, error="почта компании выглядит некорректно"
+        )
     warning = await apply_company_form(form)
-    store.log_event("company_settings", actor_of(request), str(form.get("name", ""))[:120])
-    return RedirectResponse(
-        f"/ui/settings?flash={quote(warning or 'настройки сохранены')}",
-        status_code=status.HTTP_303_SEE_OTHER,
-    )
+    store.log_event("company_settings", actor_of(request), name[:120])
+    if warning:
+        # Замечание — жёлтым, а не зелёным «сохранено»: НДС или логотип могли
+        # не сохраниться, и человек должен это увидеть (как в мастере /ui/setup).
+        url = f"/ui/settings?warning={quote('настройки сохранены не полностью: ' + warning)}"
+    else:
+        url = f"/ui/settings?flash={quote('настройки сохранены')}"
+    return RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
 
 def mail_token_path() -> Path:
     """Файл OAuth-токена той базы, в которой работает администратор.
@@ -1434,7 +1502,11 @@ def admin_context(request: Request) -> dict:
             "telegram": bool(settings.telegram_enabled and settings.telegram_bot_token),
             "max": bool(settings.max_enabled and settings.max_bot_token),
             "imap": mail["imap_user"] or "—",
+            # Готовность приёма считается по наличию ящика И входа (пароль
+            # приложения или OAuth), а не по одному логину: раньше «Состояние»
+            # писало «подключена» там, где письма никто не получал.
             "imap_ready": mail["imap_ready"],
+            "imap_credential": mail["imap_credential"],
             "imap_folder": mail["imap_folder"],
             "pdf": settings.pdf_enabled,
             "env": "боевой" if settings.is_production else "разработка",
@@ -1443,7 +1515,15 @@ def admin_context(request: Request) -> dict:
     }
 
 
-async def render_admin(request: Request, *, tab: str = "state", flash: str = ""):
+async def render_admin(
+    request: Request,
+    *,
+    tab: str = "state",
+    flash: str = "",
+    warning: str = "",
+    error: str = "",
+    code: int = 200,
+):
     denied = admin_only(request)
     if denied is not None:
         return denied
@@ -1474,9 +1554,12 @@ async def render_admin(request: Request, *, tab: str = "state", flash: str = "")
     return page(
         "admin.html",
         request,
+        code=code,
         active_page="admin",
         tab=tab,
         flash=flash[:200],
+        warning=warning[:300],
+        error=error[:300],
         **context,
     )
 
@@ -1771,12 +1854,30 @@ async def ui_admin_user_create(request: Request):
     if denied is not None:
         return denied
     form = await verified_form(request)
-    email = str(form.get("email", "")).strip()
+    email = normalize_email(str(form.get("email", "")))
     password = str(form.get("password", ""))
     role = str(form.get("role", "manager"))
     name = str(form.get("name", "")).strip()
+    # Длина и формат — до записи: раньше в базу попадал логин на 5000 символов
+    # и любой «@»-подобный мусор, а дубль e-mail показывался английским
+    # «UNIQUE constraint failed: users.email» — технический текст вместо подсказки.
+    if len(email) > 320 or not LOGIN_RE.fullmatch(email):
+        return RedirectResponse(
+            f"/ui/admin/users?flash={quote('нужна корректная почта')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    if len(name) > 200:
+        return RedirectResponse(
+            f"/ui/admin/users?flash={quote('имя длиннее 200 символов')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     try:
         user = store.create_user(email=email, password=password, role=role, name=name)
+    except sqlite3.IntegrityError:
+        return RedirectResponse(
+            f"/ui/admin/users?flash={quote('такой e-mail уже занят: ' + email[:80])}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     except Exception as exc:  # noqa: BLE001 - причину показываем человеку
         return RedirectResponse(f"/ui/admin/users?flash={quote(str(exc)[:160])}", status_code=status.HTTP_303_SEE_OTHER)
     store.log_event("user_created", actor_of(request), f"{user.email} · {user.role}")
@@ -1883,9 +1984,15 @@ async def ui_admin_client_create(request: Request):
     name = str(form.get("name", "")).strip()
     email = str(form.get("email", "")).strip().lower()
     role = str(form.get("role", "client_admin"))
-    if not name or "@" not in email:
+    if not name or len(email) > 320 or not LOGIN_RE.fullmatch(email):
         return RedirectResponse(
-            f"/ui/admin?tab=clients&flash={quote('нужны название компании и e-mail')}",
+            f"/ui/admin?tab=clients&flash={quote('нужны название компании и корректный e-mail')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    if len(name) > 200:
+        # Название печатается в счёте и УПД; 200 — предел поля в форме правки.
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('название компании длиннее 200 символов')}",
             status_code=status.HTTP_303_SEE_OTHER,
         )
     password = str(form.get("password", "")).strip() or secrets.token_urlsafe(9)
@@ -1913,7 +2020,15 @@ async def ui_admin_client_create(request: Request):
     try:
         cabinet.create_user(company["id"], email=email, password=password, role=role,
                             name=str(form.get("user_name", "")).strip())
-    except (ValueError, sqlite3.IntegrityError) as exc:
+    except sqlite3.IntegrityError:
+        # Технический текст SQLite («UNIQUE constraint failed») человеку не нужен.
+        cabinet.delete_company(company["id"])
+        store.log_event("client_create_failed", actor_of(request), f"{name} / {email}: e-mail занят"[:300])
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('этот e-mail уже занят в личном кабинете')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    except ValueError as exc:
         # Откат: половина клиента хуже, чем ничего — иначе он висит в списке
         # без единого входа и его приходится чистить руками.
         cabinet.delete_company(company["id"])
@@ -2006,6 +2121,11 @@ async def ui_admin_client_user(request: Request, company_id: str):
     password = str(form.get("password", "")).strip() or secrets.token_urlsafe(9)
     role = str(form.get("role", "client_manager"))
     cabinet = CabinetStore(current_supplier_db(settings.db_path))
+    if len(email) > 320 or not LOGIN_RE.fullmatch(email):
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('нужна корректная почта сотрудника')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     if cabinet.company(company_id) is None:
         return RedirectResponse(
             f"/ui/admin?tab=clients&flash={quote('компания не найдена')}",
@@ -2014,7 +2134,12 @@ async def ui_admin_client_user(request: Request, company_id: str):
     try:
         cabinet.create_user(company_id, email=email, password=password, role=role,
                             name=str(form.get("name", "")).strip())
-    except (ValueError, sqlite3.IntegrityError) as exc:
+    except sqlite3.IntegrityError:
+        return RedirectResponse(
+            f"/ui/admin?tab=clients&flash={quote('такой e-mail уже занят в кабинете: ' + email[:80])}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    except ValueError as exc:
         return RedirectResponse(
             f"/ui/admin?tab=clients&flash={quote(str(exc)[:160])}",
             status_code=status.HTTP_303_SEE_OTHER,

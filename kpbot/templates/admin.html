@@ -6,6 +6,7 @@
   <p class="muted small">Состояние сервиса, люди, обучение, журнал и реквизиты — в одном месте.</p>
 
   {% if flash %}<p class="ok">{{ flash }}</p>{% endif %}
+  {% if warning %}<p class="warn">{{ warning }}</p>{% endif %}
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
 
   <nav class="tabs">
@@ -47,8 +48,12 @@
       <tr>
         <th>Почта</th>
         <td data-label="Почта">
-          {% if diagnostics.imap %}
-          <span class="badge s-ok">подключена</span> <span class="muted small">{{ diagnostics.imap }} · папка <code>{{ diagnostics.imap_folder }}</code></span>
+          {% if diagnostics.imap_ready %}
+          <span class="badge s-ok">подключена</span>
+          <span class="muted small">{{ diagnostics.imap }} · папка <code>{{ diagnostics.imap_folder }}</code> · вход: {{ diagnostics.imap_credential }}</span>
+          {% elif diagnostics.imap != "—" %}
+          <span class="badge s-human_review">настроена не полностью</span>
+          <span class="muted small">{{ diagnostics.imap }} — нет пароля приложения или OAuth: письма не принимаются</span>
           {% else %}
           <span class="badge s-rejected">не подключена</span> <span class="muted small">заявки только вручную или через API</span>
           {% endif %}
@@ -148,8 +153,8 @@
   <h3>Добавить</h3>
   <form method="post" action="/ui/admin/users" class="row">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="email" name="email" placeholder="почта" required>
-    <input type="text" name="name" placeholder="имя (необязательно)">
+    <input type="email" name="email" placeholder="почта" required maxlength="320">
+    <input type="text" name="name" placeholder="имя (необязательно)" maxlength="200">
     <input type="password" name="password" placeholder="пароль, от 8 символов" minlength="8" autocomplete="new-password" required>
     <select name="role">
       <option value="manager">manager</option>
@@ -221,7 +226,7 @@
             </details>
             <form method="post" action="/ui/admin/clients/{{ c.id }}/users" class="line-form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <input type="email" name="email" placeholder="e-mail" required>
+              <input type="email" name="email" placeholder="e-mail" required maxlength="320">
               <select name="role">
                 <option value="client_manager">client_manager</option>
                 <option value="client_admin">client_admin</option>
@@ -242,13 +247,13 @@
   <form method="post" action="/ui/admin/clients" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="row">
-      <input type="text" name="name" placeholder="название компании" required>
-      <input type="text" name="inn" placeholder="ИНН">
-      <input type="text" name="kpp" placeholder="КПП">
+      <input type="text" name="name" placeholder="название компании" required maxlength="200">
+      <input type="text" name="inn" placeholder="ИНН" maxlength="12">
+      <input type="text" name="kpp" placeholder="КПП" maxlength="9">
     </div>
     <div class="row">
-      <input type="email" name="email" placeholder="e-mail администратора" required>
-      <input type="text" name="user_name" placeholder="имя">
+      <input type="email" name="email" placeholder="e-mail администратора" required maxlength="320">
+      <input type="text" name="user_name" placeholder="имя" maxlength="200">
       <select name="role">
         <option value="client_admin">client_admin</option>
         <option value="client_manager">client_manager</option>
@@ -397,14 +402,14 @@
          фигурные скобки записаны HTML-мнемониками, иначе Jinja съедала их как
          переменную (подсказка оставалась пустой), а инвариант «в ответе нет
          необработанных {{ }}» ловил бы их как ошибку шаблона. #}
-      <textarea name="signature" rows="5"
+      <textarea name="signature" rows="5" maxlength="500"
         placeholder="С уважением,&#10;&#123;&#123;подписант&#125;&#125;&#10;&#123;&#123;компания&#125;&#125; · &#123;&#123;телефон&#125;&#125;">{{ company.signature }}</textarea>
       <span class="muted small">Подстановки: <code>&#123;&#123;подписант&#125;&#125;</code>,
         <code>&#123;&#123;компания&#125;&#125;</code>, <code>&#123;&#123;телефон&#125;&#125;</code>,
         <code>&#123;&#123;почта&#125;&#125;</code>.</span>
     </label>
     <label>Вводный текст КП (необязательно)
-      <textarea name="kp_intro" rows="3" placeholder="Например: Цены действительны при заказе от 50 000 ₽">{{ company.kp_intro }}</textarea>
+      <textarea name="kp_intro" rows="3" maxlength="500" placeholder="Например: Цены действительны при заказе от 50 000 ₽">{{ company.kp_intro }}</textarea>
     </label>
 
     <fieldset class="stack">

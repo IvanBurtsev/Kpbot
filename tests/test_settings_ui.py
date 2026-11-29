@@ -5,6 +5,7 @@ import support  # общий стенд: изолированные данные
 import os
 import unittest
 from pathlib import Path
+from urllib.parse import unquote
 
 _TMP = support.subdir("settings_ui")
 os.environ.setdefault("KPBOT_API_KEY", "test-key")
@@ -69,7 +70,11 @@ class CompanySettingsTest(unittest.TestCase):
         self.assertIn("Цены действительны 7 дней", html)
 
     def test_vat_20_is_not_saved(self) -> None:
-        """С 2026 года 20% незаконна: настройка не сохраняется, человек видит причину."""
+        """С 2026 года 20% незаконна: настройка не сохраняется, человек видит причину.
+
+        С раунда 3 причина — жёлтое замечание (`?warning=`), а не зелёное
+        `?flash=`: зелёное «сохранено» рядом с «не применяется» читалось как успех.
+        """
         token = csrf(self.client)
         response = self.client.post(
             "/ui/settings",
@@ -77,7 +82,8 @@ class CompanySettingsTest(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 303)
         self.assertNotEqual(store.get_settings().get("vat_rate"), "0.2000")
-        self.assertIn("flash=", response.headers["location"])
+        self.assertIn("warning=", response.headers["location"])
+        self.assertIn("01.01.2026", unquote(response.headers["location"]))
         # ставка не записалась — расчёт возьмёт законные 22% из конфига
         self.assertEqual(pipeline.calc().vat_rate, settings.vat_rate)
 
