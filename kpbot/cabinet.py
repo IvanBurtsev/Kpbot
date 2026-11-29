@@ -1422,7 +1422,7 @@ async def repeat_order(request: Request, order_id: str):
     )
 
 
-# ---------- API-заглушки для 1С ----------
+# ---------- API для 1С: остатки, цены, заказы, статусы, финансы ----------
 
 
 def _api_allowed(request: Request) -> bool:
