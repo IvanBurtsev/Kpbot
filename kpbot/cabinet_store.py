@@ -706,6 +706,10 @@ class CabinetStore:
             result.append(item)
         return result
 
+    def orders_count(self) -> int:
+        with closing(self._connect()) as conn:
+            return int(conn.execute("SELECT COUNT(*) AS c FROM cabinet_orders").fetchone()["c"])
+
     def all_orders(self, limit: int = 200, offset: int = 0) -> list[dict]:
         """Заказы всех компаний — для админки поставщика и выгрузки в 1С.
 

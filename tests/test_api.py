@@ -1,4 +1,4 @@
-﻿"""Тесты HTTP-слоя. Окружение подменяется до импорта приложения."""
+"""Тесты HTTP-слоя. Окружение подменяется до импорта приложения."""
 
 import support  # общий стенд: изолированные данные, сеть запрещена
 
@@ -46,6 +46,22 @@ class ApiTest(unittest.TestCase):
         response = self.client.post("/api/v1/rfqs", json=payload, headers={"X-API-Key": "test-key"})
         self.assertEqual(response.status_code, 422)
         self.assertIn("не заявка", response.json()["detail"])
+
+    def test_repeat_without_message_id_returns_same_rfq(self) -> None:
+        # Идемпотентность включается явным Idempotency-Key: без него повтор
+        # тела — это новый заказ, а не обязательно дубль.
+        payload = {
+            "sender": "repeat@example.ru",
+            "subject": "Повтор без Message-ID",
+            "text": "уголок 50х50 — 7 шт",
+        }
+        headers = {"X-API-Key": "test-key", "Idempotency-Key": "repeat-api-test-1"}
+        first = self.client.post("/api/v1/rfqs", json=payload, headers=headers)
+        second = self.client.post("/api/v1/rfqs", json=payload, headers=headers)
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertTrue(second.json()["duplicate"])
+        self.assertEqual(first.json()["rfq_id"], second.json()["rfq_id"])
 
     def test_api_validates_payload(self) -> None:
         bad = {"sender": "не-почта", "subject": "", "text": ""}

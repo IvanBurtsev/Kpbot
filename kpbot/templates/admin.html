@@ -271,6 +271,9 @@
     Заказ покупателя создаёт заявку в очереди поставщика (ссылка «заявка»).
     Статус здесь — то, что видит клиент.
   </p>
+  {% if orders_total and orders_total > client_orders|length %}
+  <p class="muted small">Показаны последние {{ client_orders|length }} из {{ orders_total }} заказов.</p>
+  {% endif %}
   <table class="cards-table">
     <thead><tr><th>Номер</th><th>Компания</th><th>Дата</th><th class="num">Позиций</th><th class="num">Сумма</th><th>Статус</th><th></th></tr></thead>
     <tbody>
@@ -355,6 +358,9 @@
   {% elif tab == "events" %}
   <h2>Журнал событий</h2>
   <p class="muted small">Кто и что менял: загрузки прайса, пользователи, отправки, настройки.</p>
+  {% if events_total and events_total > events|length %}
+  <p class="muted small">Показаны последние {{ events|length }} из {{ events_total }} событий.</p>
+  {% endif %}
   <table class="cards-table">
     <thead><tr><th>Когда</th><th>Что</th><th>Кто</th><th>Подробности</th></tr></thead>
     <tbody>

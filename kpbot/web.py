@@ -16,6 +16,7 @@ import re
 import sqlite3
 import secrets
 import string
+import threading
 import time
 import uuid
 from dataclasses import replace
@@ -116,6 +117,11 @@ store = TenantStore(settings.db_path)
 pipeline = Pipeline(store, settings)
 mailer = Mailer(settings)
 limiter = RateLimiter(settings.rate_limit_per_minute)
+# Один процесс обслуживает отправку КП. Двойной клик «Отправить» проходил все
+# проверки одновременно; журнал писался уже после SMTP, поэтому окно 30 секунд
+# не спасало. Пока письмо летит, заявка помечена «в отправке» в памяти.
+_sending: set[str] = set()
+_sending_guard = threading.Lock()
 
 CSP = (
     "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
@@ -1595,6 +1601,7 @@ def admin_context(request: Request) -> dict:
         "users": store.users(),
         "blocked_users": store.blocked_users(),
         "events": store.list_events(100),
+        "events_total": store.events_count(),
         "pairs": store.learned_pairs(300),
         "learned_total": store.learned_count(),
         "learned_active": store.learned_active_count(),
@@ -1645,7 +1652,9 @@ async def render_admin(
             company["blocked_users"] = [user for user in everyone if user.get("deleted_at")]
         context["clients"] = companies
     elif tab == "orders":
-        orders = CabinetStore(current_supplier_db(settings.db_path)).all_orders()
+        cabinet = CabinetStore(current_supplier_db(settings.db_path))
+        orders = cabinet.all_orders()
+        context["orders_total"] = cabinet.orders_count()
         for order in orders:
             # В списке — только те статусы, в которые заказ действительно можно
             # перевести. Раньше в select лежали все четыре, и выбор запрещённого
@@ -3160,38 +3169,46 @@ async def ui_rfq_send(request: Request, rfq_id: str):
         # Заголовки письма не принимают перевод строки: это попытка подставить
         # скрытого получателя, а не «необычный адрес».
         return back_to(rfq_id, "некорректный адрес получателя")
+    with _sending_guard:
+        if rfq_id in _sending:
+            return back_to(rfq_id, "КП уже отправляется — дождитесь результата")
+        _sending.add(rfq_id)
     try:
-        await run_in_threadpool(mailer.send, message, to=to)
-    except MailError as exc:
-        store.enqueue_message(
-            rfq_id=rfq_id,
-            to_addr=to,
-            subject=str(message["Subject"]),
-            body=body,
-            error=str(exc),
-        )
-        # Письмо не ушло — заявка остаётся одобренной и ждёт повтора, а не
-        # «отправленной». Но если она уже была отправлена раньше (повторная
-        # отправка не удалась), статус sent не откатываем: клиент письмо получил.
-        current = (store.get_rfq(rfq_id) or {}).get("status")
-        if current != RfqStatus.SENT.value:
-            store.set_status(rfq_id, RfqStatus.APPROVED.value, force=True)
-        store.log(rfq_id, "send_failed", actor_of(request), f"{to}: {exc}"[:300])
-        if mailer.enabled:
-            return back_to(rfq_id, f"не отправлено: {exc}. Письмо в очереди, повторю автоматически")
-        return back_to(
-            rfq_id,
-            f"не отправлено: {exc}. Письмо в очереди; включите SMTP — и оно уйдёт при повторе",
-        )
+        try:
+            await run_in_threadpool(mailer.send, message, to=to)
+        except MailError as exc:
+            store.enqueue_message(
+                rfq_id=rfq_id,
+                to_addr=to,
+                subject=str(message["Subject"]),
+                body=body,
+                error=str(exc),
+            )
+            # Письмо не ушло — заявка остаётся одобренной и ждёт повтора, а не
+            # «отправленной». Но если она уже была отправлена раньше (повторная
+            # отправка не удалась), статус sent не откатываем: клиент письмо получил.
+            current = (store.get_rfq(rfq_id) or {}).get("status")
+            if current != RfqStatus.SENT.value:
+                store.set_status(rfq_id, RfqStatus.APPROVED.value, force=True)
+            store.log(rfq_id, "send_failed", actor_of(request), f"{to}: {exc}"[:300])
+            if mailer.enabled:
+                return back_to(rfq_id, f"не отправлено: {exc}. Письмо в очереди, повторю автоматически")
+            return back_to(
+                rfq_id,
+                f"не отправлено: {exc}. Письмо в очереди; включите SMTP — и оно уйдёт при повторе",
+            )
 
-    store.set_status(rfq_id, RfqStatus.SENT.value, force=True)
-    store.log(
-        rfq_id,
-        "sent",
-        actor_of(request),
-        f"кому {to}, вложений {len(attachments)}",
-    )
-    return back_to(rfq_id, f"КП отправлено на {to}")
+        store.set_status(rfq_id, RfqStatus.SENT.value, force=True)
+        store.log(
+            rfq_id,
+            "sent",
+            actor_of(request),
+            f"кому {to}, вложений {len(attachments)}",
+        )
+        return back_to(rfq_id, f"КП отправлено на {to}")
+    finally:
+        with _sending_guard:
+            _sending.discard(rfq_id)
 
 
 @app.post("/ui/rfq/{rfq_id}/assign")
@@ -3284,12 +3301,19 @@ async def api_create_rfq(request: Request, payload: RfqIn) -> JSONResponse:
     tenant_key = (request.headers.get("x-tenant") or "").strip() or "default"
     if not limiter.allow(f"api:rfqs:{tenant_key}"):
         raise HTTPException(status_code=429, detail="rate limit")
+    # Идемпотентность: клиент может прислать message_id или Idempotency-Key.
+    # Без них повтор создаёт новую заявку — это явный запрос, а не случайный
+    # дубль; выдумывать ключ из текста нельзя (одинаковые недельные заказы).
+    idempotency = (request.headers.get("idempotency-key") or "").strip()[:200]
+    message_id = payload.message_id or (
+        f"api-{idempotency}" if idempotency else f"api-{uuid.uuid4().hex}"
+    )
     try:
         result = await run_in_threadpool(pipeline.process_text, 
             payload.text,
             sender=payload.sender,
             subject=payload.subject,
-            message_id=payload.message_id,
+            message_id=message_id,
             actor="api",
         )
     except NotAnRfq:

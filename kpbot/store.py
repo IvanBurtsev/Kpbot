@@ -1342,6 +1342,10 @@ class Store:
                 ).fetchone()["c"]
             )
 
+    def events_count(self) -> int:
+        with closing(self._connect()) as conn:
+            return int(conn.execute("SELECT COUNT(*) AS c FROM events").fetchone()["c"])
+
     def list_events(self, limit: int = 100) -> list[dict]:
         limit = max(1, min(int(limit), 500))
         with closing(self._connect()) as conn:
