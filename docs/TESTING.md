@@ -39,6 +39,20 @@ python scripts/e2e/pass.py --url http://127.0.0.1:8010 `
 письма генерируются с уникальным `Message-ID`, поэтому повторный запуск
 не упирается в «письмо уже обработано».
 
+Мастер подключения и панель владельца:
+
+```powershell
+python scripts/e2e/pass.py --url http://127.0.0.1:8010 `
+  --admin-email admin@local --admin-password '...' --scenario setup
+python scripts/e2e/pass.py --url http://127.0.0.1:8010 `
+  --admin-email admin@local --admin-password '...' --scenario ops
+```
+
+`setup` проверяет три шага и честное «не всё готово» при выключенных каналах.
+`ops` создаёт клиента, выпускает ключ (и проверяет, что он показан один раз),
+входит в базу клиента и возвращается, убеждается, что чужая заявка даёт 404,
+приостанавливает и включает клиента.
+
 ## HTTP-матрица и CSRF
 
 ```powershell

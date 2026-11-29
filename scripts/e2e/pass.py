@@ -892,8 +892,9 @@ class Runner:
             scenario = getattr(self.args, "scenario", "matrix")
             if scenario in ("matrix", "all"):
                 self._run_roles(page)
-            if scenario in ("demo", "all"):
-                self._run_demo(page)
+            for name in ("demo", "setup", "ops"):
+                if scenario == name or scenario == "all":
+                    self._run_scenario(page, name)
         except Exception as exc:  # noqa: BLE001
             self.infrastructure_error = f"{type(exc).__name__}: {exc}"
             print(f"[fail] инфраструктура харнесса: {self.infrastructure_error}")
@@ -1092,27 +1093,32 @@ class Runner:
             detail += " · " + "; ".join(cell.problems[:3])
         print(f"{mark} {ROLE_LABELS.get(role, role):22} {width:>4}px {path:42} {detail}")
 
-    def _run_demo(self, page: BrowserPage) -> None:
-        """Путь демо: одно письмо, карточка, КП, одобрение, отказ."""
+    def _run_scenario(self, page: BrowserPage, name: str) -> None:
+        """Сценарий пути: одно письмо/мастер/клиенты — по имени."""
         creds = self.credentials_for("admin")
         if creds is None:
-            cell = CellResult(role="scenario", page="demo-login", path="", width=0)
+            cell = CellResult(role="scenario", page=f"{name}-login", path="", width=0)
             cell.skipped = "нет логина/пароля администратора"
             self.cells.append(cell)
             return
         page.cdp.call("Network.clearBrowserCookies")
         login = page.login("ui", *creds)
         if not login.get("ok"):
-            cell = CellResult(role="scenario", page="demo-login", path="", width=0)
+            cell = CellResult(role="scenario", page=f"{name}-login", path="", width=0)
             cell.fail(f"вход не выполнен: {login.get('detail')}")
             self.cells.append(cell)
-            print(f"[fail] сценарий демо: вход — {login.get('detail')}")
+            print(f"[fail] сценарий {name}: вход — {login.get('detail')}")
             return
-        scenario = DemoScenario(page, self.shots_dir, self.base)
+        if name == "demo":
+            scenario = DemoScenario(page, self.shots_dir, self.base)
+        elif name == "setup":
+            scenario = SetupScenario(page, self.shots_dir)
+        else:
+            scenario = OpsScenario(page, self.shots_dir)
         try:
             results = scenario.run()
         except Exception as exc:  # noqa: BLE001 - провал шага не должен терять отчёт
-            cell = CellResult(role="scenario", page="demo-abort", path="", width=0)
+            cell = CellResult(role="scenario", page=f"{name}-abort", path="", width=0)
             cell.fail(f"{type(exc).__name__}: {exc}")
             scenario.results.append(cell)
             results = scenario.results
@@ -1386,6 +1392,291 @@ class DemoScenario:
         return self.results
 
 
+class SetupScenario:
+    """Мастер «Подключение»: три шага и честное «не всё готово»."""
+
+    def __init__(self, page: BrowserPage, out_dir: Path) -> None:
+        self.page = page
+        self.out_dir = out_dir
+        self.results: list[CellResult] = []
+
+    def _cell(self, name: str) -> CellResult:
+        cell = CellResult(role="scenario", page=name, path="/ui/setup", width=WIDTHS["desktop"])
+        self.results.append(cell)
+        return cell
+
+    def run(self) -> list[CellResult]:
+        cell = self._cell("setup-01-steps")
+        info = self.page.goto("/ui/setup")
+        text = info.get("text") or ""
+        for marker in ("Шаг 1. Реквизиты компании", "Шаг 2. Прайс-лист", "Шаг 3. Почта"):
+            if marker not in text:
+                cell.ok = False
+                cell.problems.append(f"нет шага «{marker}»")
+        if "Не всё готово" not in text:
+            cell.ok = False
+            cell.problems.append("мастер не говорит, что не всё готово (каналы выключены)")
+        if "Готово — можно принимать заявки и отправлять КП" in text:
+            cell.ok = False
+            cell.problems.append("мастер пишет «готово» при выключенных каналах")
+        cell.status = (info.get("navigation") or {}).get("status")
+        target = self.out_dir / "setup-01-steps.png"
+        if self.page.screenshot(target):
+            cell.screenshot = str(target.relative_to(ROOT)) if target.is_relative_to(ROOT) else str(target)
+
+        # Проверка почты при выключенных каналах — два честных сообщения.
+        cell = self._cell("setup-02-mail-check")
+        clicked = self.page.evaluate(
+            """
+            (function(){
+              const form = document.querySelector('form[action="/ui/setup/mail"]');
+              if (!form) return false;
+              const button = form.querySelector('button[type="submit"]');
+              if (button) button.click(); else form.submit();
+              return true;
+            })()
+            """
+        )
+        if not clicked:
+            cell.ok = False
+            cell.problems.append("нет кнопки проверки почты")
+        else:
+            self.page.wait_for("document.readyState === 'complete'", 10)
+            text = self.page.evaluate("document.body ? document.body.innerText : ''") or ""
+            if "приём:" not in text:
+                cell.ok = False
+                cell.problems.append("проверка не сказала про приём")
+            if "отправка:" not in text:
+                cell.ok = False
+                cell.problems.append("проверка не сказала про отправку")
+            if "отправка: выключена" not in text:
+                cell.ok = False
+                cell.problems.append("выключенная отправка не названа явно")
+        target = self.out_dir / "setup-02-mail.png"
+        if self.page.screenshot(target):
+            cell.screenshot = str(target.relative_to(ROOT)) if target.is_relative_to(ROOT) else str(target)
+        return self.results
+
+
+class OpsScenario:
+    """Панель владельца: клиент, ключ один раз, вход в базу и назад, пауза."""
+
+    def __init__(self, page: BrowserPage, out_dir: Path) -> None:
+        self.page = page
+        self.out_dir = out_dir
+        self.results: list[CellResult] = []
+
+    def _cell(self, name: str, path: str = "/ui/ops") -> CellResult:
+        cell = CellResult(role="scenario", page=name, path=path, width=WIDTHS["desktop"])
+        self.results.append(cell)
+        return cell
+
+    def _text(self) -> str:
+        return self.page.evaluate("document.body ? document.body.innerText : ''") or ""
+
+    def _shot(self, cell: CellResult, name: str) -> None:
+        target = self.out_dir / f"ops-{name}.png"
+        if self.page.screenshot(target):
+            cell.screenshot = str(target.relative_to(ROOT)) if target.is_relative_to(ROOT) else str(target)
+
+    def _tenant_button(self, action: str, tenant_id: str, *, status: str = "") -> bool:
+        status_part = ""
+        if status:
+            status_part = (
+                f"|| f.querySelector('input[name=\"status\"]')?.value !== {json.dumps(status)}"
+            )
+        return bool(self.page.evaluate(
+            f"""
+            (function(){{
+              const forms = Array.from(document.querySelectorAll('form[action="{action}"]'));
+              const form = forms.find(f =>
+                f.querySelector('input[name="tenant_id"]')?.value === {json.dumps(tenant_id)} {status_part});
+              if (!form) return false;
+              const button = form.querySelector('button[type="submit"]');
+              if (button) button.click(); else form.submit();
+              return true;
+            }})()
+            """
+        ))
+
+    def _tenant_id_by_name(self, name: str) -> str:
+        return str(self.page.evaluate(
+            f"""
+            (function(){{
+              const row = Array.from(document.querySelectorAll('tr'))
+                .find(r => (r.innerText || '').includes({json.dumps(name)}));
+              return row?.querySelector('input[name="tenant_id"]')?.value || '';
+            }})()
+            """
+        ) or "")
+
+    def run(self) -> list[CellResult]:
+        import uuid
+
+        token = uuid.uuid4().hex[:6]
+        name = f"Стенд {token}"
+        email = f"stand-{token}@example.ru"
+
+        # Запоминаем заявку основной базы: в базе клиента её быть не должно.
+        info = self.page.goto("/ui")
+        import re
+
+        main_match = re.search(r"/ui/rfq/([0-9a-f]{32})", "\n".join(info.get("links") or []))
+        main_rfq = main_match.group(1) if main_match else ""
+
+        # 1. Создание клиента: пароль показывается один раз.
+        cell = self._cell("ops-01-create")
+        self.page.goto("/ui/ops")
+        created = self.page.evaluate(
+            f"""
+            (function(){{
+              const form = document.querySelector('form[action="/ui/ops/create"]');
+              if (!form) return false;
+              form.querySelector('input[name="name"]').value = {json.dumps(name)};
+              form.querySelector('input[name="email"]').value = {json.dumps(email)};
+              const button = form.querySelector('button[type="submit"]');
+              if (button) button.click(); else form.submit();
+              return true;
+            }})()
+            """
+        )
+        if not created:
+            cell.ok = False
+            cell.problems.append("нет формы создания клиента")
+            return self.results
+        self.page.wait_for(
+            f"document.body && document.body.innerText.includes({json.dumps('пароль')})", 15
+        )
+        text = self._text()
+        if name not in text:
+            cell.ok = False
+            cell.problems.append("созданный клиент не появился в списке")
+        if "покажется один раз" not in text:
+            cell.ok = False
+            cell.problems.append("пароль клиента не показан один раз")
+        tenant_id = self._tenant_id_by_name(name)
+        if not tenant_id:
+            cell.ok = False
+            cell.problems.append("не найден код созданного клиента")
+            return self.results
+        self._shot(cell, "01-create")
+
+        # 2. Ключ: показан один раз, после перезагрузки — только «ключ есть».
+        cell = self._cell("ops-02-key")
+        if not self._tenant_button("/ui/ops/key", tenant_id):
+            cell.ok = False
+            cell.problems.append("нет кнопки выпуска ключа")
+        else:
+            self.page.wait_for(
+                "!!document.querySelector('.box code')", 15
+            )
+            key = str(self.page.evaluate("document.querySelector('.box code')?.innerText || ''") or "")
+            if len(key) < 20:
+                cell.ok = False
+                cell.problems.append("ключ не показан")
+            self.page.goto("/ui/ops")
+            after = self._text()
+            if key and key in after:
+                cell.ok = False
+                cell.problems.append("ключ остался на странице после перезагрузки")
+            if "ключ есть" not in after:
+                cell.ok = False
+                cell.problems.append("после выпуска нет отметки «ключ есть»")
+        self._shot(cell, "02-key")
+
+        # 3. Вход в базу клиента: своя пустая очередь.
+        cell = self._cell("ops-03-switch", f"/ui/ops/{tenant_id}")
+        if not self._tenant_button("/ui/ops/switch", tenant_id):
+            cell.ok = False
+            cell.problems.append("нет кнопки входа в базу клиента")
+        else:
+            self.page.wait_for("location.pathname === '/ui'", 20)
+            time.sleep(0.4)
+            text = self._text()
+            if name not in text:
+                cell.ok = False
+                cell.problems.append("после переключения нет имени клиента в шапке")
+            if "Пока пусто" not in text:
+                cell.ok = False
+                cell.problems.append("в базе клиента не пустая очередь (видны чужие заявки)")
+        self._shot(cell, "03-switch")
+
+        # 4. Чужая заявка по прямому адресу в базе клиента — 404.
+        cell = self._cell("ops-04-isolation", f"/ui/rfq/{main_rfq}")
+        if main_rfq:
+            info = self.page.goto(f"/ui/rfq/{main_rfq}")
+            text = info.get("text") or ""
+            status = (info.get("navigation") or {}).get("status")
+            cell.status = status
+            if status != 404:
+                cell.ok = False
+                cell.problems.append(f"чужая заявка отдала {status}, ожидался 404")
+            if "заявка не найдена" not in text:
+                cell.ok = False
+                cell.problems.append("нет сообщения «заявка не найдена»")
+        else:
+            cell.skipped = "в основной базе нет заявки для проверки"
+        self._shot(cell, "04-isolation")
+
+        # 5. Возврат в основную базу.
+        cell = self._cell("ops-05-back")
+        self.page.goto("/ui/ops")
+        if not self._tenant_button("/ui/ops/switch", "default"):
+            cell.ok = False
+            cell.problems.append("нет кнопки возврата в основную базу")
+        else:
+            self.page.wait_for("location.pathname === '/ui'", 20)
+            time.sleep(0.4)
+            text = self._text()
+            if main_rfq and f"/ui/rfq/{main_rfq}" not in "\n".join(
+                str(link) for link in (self.page.evaluate(
+                    "Array.from(document.querySelectorAll('a[href^=\"/ui/rfq/\"]')).map(a=>a.getAttribute('href'))"
+                ) or [])
+            ):
+                cell.ok = False
+                cell.problems.append("после возврата не видно заявок основной базы")
+        self._shot(cell, "05-back")
+
+        # 6. Пауза и возобновление.
+        cell = self._cell("ops-06-pause")
+        self.page.goto("/ui/ops")
+        if not self._tenant_button("/ui/ops/status", tenant_id, status="paused"):
+            cell.ok = False
+            cell.problems.append("нет кнопки приостановки")
+        else:
+            self.page.wait_for(
+                "document.body && document.body.innerText.includes('приостановлен')", 15
+            )
+            if "приостановлен" not in self._text():
+                cell.ok = False
+                cell.problems.append("клиент не стал приостановленным")
+            # Вход в приостановленную базу — отказ, а не разлогин.
+            self.page.goto("/ui/ops")
+            self._tenant_button("/ui/ops/switch", tenant_id)
+            self.page.wait_for(
+                "document.body && document.body.innerText.includes('приостановлен')", 15
+            )
+            if "сначала включите" not in self._text():
+                cell.ok = False
+                cell.problems.append("вход в приостановленную базу не объяснён")
+        self._shot(cell, "06-pause")
+
+        cell = self._cell("ops-07-resume")
+        self.page.goto("/ui/ops")
+        if not self._tenant_button("/ui/ops/status", tenant_id, status="active"):
+            cell.ok = False
+            cell.problems.append("нет кнопки включения")
+        else:
+            self.page.wait_for(
+                "document.body && document.body.innerText.includes('активен')", 15
+            )
+            if "активен" not in self._text():
+                cell.ok = False
+                cell.problems.append("клиент не включился обратно")
+        self._shot(cell, "07-resume")
+        return self.results
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Браузерный проход kpbot по матрице экранов")
     parser.add_argument("--url", default=os.environ.get("KPBOT_URL", "http://127.0.0.1:8010"))
@@ -1397,8 +1688,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="ограничить роли (можно несколько раз)")
     parser.add_argument("--pages", default="", help="список имён страниц через запятую")
     parser.add_argument(
-        "--scenario", choices=("matrix", "demo", "all"), default="matrix",
-        help="matrix — обход экранов; demo — путь письмо → КП; all — оба",
+        "--scenario", choices=("matrix", "demo", "setup", "ops", "all"), default="matrix",
+        help="matrix — экраны; demo — путь письма; setup — мастер; ops — клиенты; all — всё",
     )
     parser.add_argument("--skip-widths", default="", help="desktop,mobile — какие ширины не проверять")
     parser.add_argument("--no-screenshots", action="store_true")
