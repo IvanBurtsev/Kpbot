@@ -2496,6 +2496,21 @@ def _prices_flash(message: str) -> RedirectResponse:
     return _prices_page(flash=message)
 
 
+def _one_c_error_text(exc: Exception) -> str:
+    """Ошибка 1С для человека: сеть — адресом и туннелем, остальное — текстом 1С."""
+    text = str(exc)
+    lowered = text.lower()
+    if any(
+        marker in lowered
+        for marker in ("connecterror", "timeout", "не установлено", "network", "connection")
+    ):
+        return (
+            "1С недоступна: проверьте адрес KPBOT_ONE_C_BASE_URL и связь "
+            "(VPN или SSH-туннель до базы 1С)"
+        )
+    return f"1С: {text}"
+
+
 def _prices_error(message: str) -> RedirectResponse:
     return _prices_page(error=message)
 
@@ -2512,7 +2527,7 @@ async def ui_prices_from_1c(request: Request):
     try:
         incoming = await run_in_threadpool(lambda: client_from_settings(settings).prices())
     except OneCError as exc:
-        return _prices_error(f"1С: {exc}")
+        return _prices_error(_one_c_error_text(exc))
     items, changed = merge_prices(store.price_items(), incoming)
     count = store.replace_price_items(items)
     store.log_event("price_from_1c", actor_of(request), f"изменено {changed}, всего {count}")
@@ -2531,7 +2546,7 @@ async def ui_prices_stock_1c(request: Request):
     try:
         rows = await run_in_threadpool(lambda: client_from_settings(settings).stock_auto())
     except OneCError as exc:
-        return _prices_error(f"1С: {exc}")
+        return _prices_error(_one_c_error_text(exc))
     count = store.replace_stock(rows)
     store.log_event("stock_from_1c", actor_of(request), f"позиций {count}")
     return _prices_flash(f"остатки из 1С: {count} позиций")

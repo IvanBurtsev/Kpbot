@@ -21,7 +21,7 @@
 | Раунд 3, 29.11 | админка, кабинет, отчёт, API | 8 + 3 + 3 + 3 | [audits/AUDIT_ADMIN_PAGE_R2_2026-11-29.md](audits/AUDIT_ADMIN_PAGE_R2_2026-11-29.md), [audits/AUDIT_CABINET_R2_2026-11-29.md](audits/AUDIT_CABINET_R2_2026-11-29.md), [audits/AUDIT_REPORT_R2_2026-11-29.md](audits/AUDIT_REPORT_R2_2026-11-29.md), [audits/AUDIT_API_2026-11-29.md](audits/AUDIT_API_2026-11-29.md) |
 
 Тестов: 694 → **738** → **750** (этап 0) → **755** (этап 1) → **756** (этап 3)
-→ **762** (этап 5). Все зелёные локально и на сервере.
+→ **762** (этап 5) → **770** (этап 6). Все зелёные локально и на сервере.
 
 ---
 
