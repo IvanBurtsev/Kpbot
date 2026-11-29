@@ -73,14 +73,18 @@ class SetupWizardTest(unittest.TestCase):
             data={"csrf_token": token},
             files={"file": ("price.pdf", b"%PDF", "application/pdf")},
         )
-        self.assertEqual(response.status_code, 303)
-        self.assertIn("flash=", response.headers["location"])
+        # Ошибка шага — красным на странице, а не зелёным «flash» в адресе.
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("нужен .xlsx или .csv", response.text)
 
     def test_mail_check_reports_result(self) -> None:
         token = csrf(self.client)
         response = self.client.post("/ui/setup/mail", data={"csrf_token": token})
-        self.assertEqual(response.status_code, 303)
-        self.assertIn("flash=", response.headers["location"])
+        # В стенде почта не настроена: кнопка обязана показать причину на странице,
+        # а не зелёное «готово» в адресной строке.
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("приём:", response.text)
+        self.assertIn("отправка:", response.text)
 
     def test_manager_cannot_open_wizard(self) -> None:
         try:

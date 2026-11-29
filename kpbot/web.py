@@ -1063,8 +1063,12 @@ async def ui_prices_upload(request: Request):
             f"/ui/prices?flash={quote('файл не разобран: ' + str(exc)[:120])}", status_code=status.HTTP_303_SEE_OTHER
         )
 
-    count = store.replace_price_items(items)
-    temp_path.unlink(missing_ok=True)
+    try:
+        count = store.replace_price_items(items)
+    finally:
+        # Файл удаляем и при сбое записи: иначе копия прайса остаётся в data/
+        # навсегда и занимает место.
+        temp_path.unlink(missing_ok=True)
     store.log_event("price_upload", actor_of(request), f"позиций {count}, файл {filename}")
     flash = f"прайс обновлён: {count} позиций"
     return RedirectResponse(f"/ui/prices?flash={quote(flash)}", status_code=status.HTTP_303_SEE_OTHER)
@@ -1101,25 +1105,83 @@ async def ui_settings_save(request: Request):
         status_code=status.HTTP_303_SEE_OTHER,
     )
 
+def mail_token_path() -> Path:
+    """Файл OAuth-токена той базы, в которой работает администратор.
+
+    У клиента свой токен рядом с его базой (`<id>.oauth.json`), у основной базы —
+    общий `data/oauth_token.json`. Раньше страница «Подключение» всегда смотрела
+    на общий .env и показывала клиенту чужой ящик.
+    """
+    db = Path(current_supplier_db(settings.db_path))
+    if db.resolve() == settings.db_path.resolve():
+        return settings.oauth_token_path
+    return db.with_suffix(".oauth.json")
+
+
+def mail_state() -> dict:
+    """Что реально настроено для приёма и отправки почты в текущей базе.
+
+    Приём (IMAP) и отправка (SMTP) — разные каналы: раньше «почта готова»
+    означала только «SMTP включён», и мастер мог написать «можно принимать
+    заявки», даже когда принимать их было нечем. Здесь они считаются отдельно.
+    """
+    saved = store.get_settings()
+    host = saved.get("mail_imap_host") or settings.imap_host
+    port = saved.get("mail_imap_port") or str(settings.imap_port)
+    user = saved.get("mail_imap_user") or settings.imap_user
+    folder = saved.get("mail_imap_folder") or settings.imap_folder
+    password = bool(saved.get("mail_imap_password") or settings.imap_password)
+    client_id = saved.get("oauth_client_id") or settings.oauth_client_id
+    client_secret = bool(saved.get("oauth_client_secret") or settings.oauth_client_secret)
+    token_ready = bool(client_id and client_secret and mail_token_path().exists())
+    imap_ready = bool(host and user and (password or token_ready))
+
+    smtp_ready = False
+    if mailer.enabled:
+        try:
+            mailer.check()
+            smtp_ready = True
+        except MailError:
+            smtp_ready = False
+
+    return {
+        "imap_ready": imap_ready,
+        "imap_credential": "пароль приложения" if password else ("OAuth" if token_ready else "нет"),
+        "imap_host": host,
+        "imap_port": port,
+        "imap_user": user,
+        "imap_folder": folder,
+        "smtp_ready": smtp_ready,
+        "smtp_host": settings.smtp_host,
+        "smtp_port": settings.smtp_port,
+        "smtp_user": settings.smtp_user,
+        "smtp_from": mailer.from_addr,
+        "mail_ready": imap_ready and smtp_ready,
+    }
+
+
 def setup_state() -> dict:
-    """Три условия готовности: реквизиты, прайс, почта."""
+    """Три условия готовности: реквизиты, прайс, почта (приём и отправка)."""
     company = pipeline.company()
     saved = store.get_settings()
     price = store.price_count()
-    mail_ready = bool(mailer.enabled and mailer.host)
+    mail = mail_state()
     company_ready = bool(saved.get("company_name"))
     return {
         "company_ready": company_ready,
         "price_count": price,
-        "mail_ready": mail_ready,
-        "done": company_ready and price > 0 and mail_ready,
+        "done": company_ready and price > 0 and mail["mail_ready"],
         "company": company,
-        "smtp_host": settings.smtp_host,
-        "smtp_port": settings.smtp_port,
-        "smtp_user": settings.smtp_user,
-        "imap_user": settings.imap_user,
-        "imap_folder": settings.imap_folder,
+        **mail,
     }
+
+
+def setup_error_page(request: Request, message: str, *, code: int = 400) -> HTMLResponse:
+    """Ошибка шага мастера — красным на странице, а не зелёным «flash» в адресе."""
+    return page(
+        "setup.html", request, code=code, active_page="setup",
+        state=setup_state(), error=message,
+    )
 
 
 @app.get("/ui/setup", response_class=HTMLResponse)
@@ -1136,8 +1198,22 @@ async def ui_setup_company(request: Request):
     if denied is not None:
         return denied
     form = await verified_form(request)
+    name = str(form.get("name", "")).strip()
+    if not name:
+        # Форма помечает поле обязательным, но сервер обязан проверить сам:
+        # пустое название убирает подпись компании из КП.
+        return page(
+            "setup.html", request, code=400, active_page="setup",
+            state=setup_state(), error="название компании обязательно",
+        )
+    email = str(form.get("email", "")).strip()
+    if email and not EMAIL_RE.fullmatch(email):
+        return page(
+            "setup.html", request, code=400, active_page="setup",
+            state=setup_state(), error="почта компании выглядит некорректно",
+        )
     warning = await apply_company_form(form)
-    store.log_event("setup_company", actor_of(request), str(form.get("name", ""))[:120])
+    store.log_event("setup_company", actor_of(request), name[:120])
     return RedirectResponse(
         f"/ui/setup?flash={quote(warning or 'шаг 1 готов: реквизиты сохранены')}",
         status_code=status.HTTP_303_SEE_OTHER,
@@ -1154,19 +1230,13 @@ async def ui_setup_price(request: Request):
         return PlainTextResponse("csrf failed", status_code=403)
     upload = form.get("file")
     if not isinstance(upload, StarletteUploadFile):
-        return RedirectResponse(
-            f"/ui/setup?flash={quote('файл не выбран')}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return setup_error_page(request, "файл не выбран")
     filename = (upload.filename or "").lower()
     if not filename.endswith((".xlsx", ".csv")):
-        return RedirectResponse(
-            f"/ui/setup?flash={quote('нужен .xlsx или .csv')}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return setup_error_page(request, "нужен .xlsx или .csv")
     raw = await upload.read(settings.max_upload_bytes + 1)
     if len(raw) > settings.max_upload_bytes:
-        return RedirectResponse(
-            f"/ui/setup?flash={quote(_file_too_big())}", status_code=status.HTTP_303_SEE_OTHER
-        )
+        return setup_error_page(request, _file_too_big(), code=413)
     suffix = ".xlsx" if filename.endswith(".xlsx") else ".csv"
     temp_path = _upload_temp(suffix, "price")
     temp_path.write_bytes(raw)
@@ -1180,15 +1250,15 @@ async def ui_setup_price(request: Request):
         )
     except ValidationError as exc:
         temp_path.unlink(missing_ok=True)
-        return RedirectResponse(f"/ui/setup?flash={quote(str(exc))}", status_code=status.HTTP_303_SEE_OTHER)
+        return setup_error_page(request, str(exc))
     except Exception as exc:  # noqa: BLE001 - файл клиента может быть любым
         temp_path.unlink(missing_ok=True)
         log.warning("прайс в визарде не разобран: %s", exc)
-        return RedirectResponse(
-            f"/ui/setup?flash={quote('файл не разобран: ' + str(exc)[:120])}", status_code=status.HTTP_303_SEE_OTHER
-        )
-    count = store.replace_price_items(items)
-    temp_path.unlink(missing_ok=True)
+        return setup_error_page(request, "файл не разобран: " + str(exc)[:120])
+    try:
+        count = store.replace_price_items(items)
+    finally:
+        temp_path.unlink(missing_ok=True)
     store.log_event("setup_price", actor_of(request), f"позиций {count}, файл {filename}")
     return RedirectResponse(
         f"/ui/setup?flash={quote(f'шаг 2 готов: прайс {count} позиций')}", status_code=status.HTTP_303_SEE_OTHER
@@ -1197,24 +1267,61 @@ async def ui_setup_price(request: Request):
 
 @app.post("/ui/setup/mail")
 async def ui_setup_mail(request: Request):
-    """Проверяет почтовые настройки, ничего не меняя."""
+    """Проверяет оба канала почты: приём (IMAP) и отправку (SMTP).
+
+    Раньше кнопка проверяла только SMTP, а «почта готова» означала «отправка
+    включена». Из-за этого мастер мог написать «можно принимать заявки» на
+    сервисе, который не умеет их принимать. Теперь результат раздельный:
+    что проверилось — то и написано.
+    """
     denied = admin_only(request)
     if denied is not None:
         return denied
     await verified_form(request)
+    if not limiter.allow(f"mailcheck:{rate_key(request)}"):
+        return page(
+            "setup.html", request, code=429, active_page="setup",
+            state=setup_state(), error="слишком часто: подождите минуту",
+        )
+
+    from .cli import _mailbox  # общая сборка ящика: пароль, OAuth, папка клиента
+    from .mailbox import MailError as ImapError
     from .mailer import MailError, check_connection
 
+    prefs = store.get_settings()
+    ok_parts: list[str] = []
+    bad_parts: list[str] = []
+
     try:
-        # Подключение к SMTP — сетевой вызов с таймаутом: в общем потоке событий
-        # он задерживал бы все запросы, включая главную страницу.
-        message = await run_in_threadpool(check_connection, settings)
-    except MailError as exc:
-        return RedirectResponse(
-            f"/ui/setup?flash={quote('почта: ' + str(exc)[:160])}", status_code=status.HTTP_303_SEE_OTHER
+        mailbox = await run_in_threadpool(_mailbox, prefs, mail_token_path())
+        info = await run_in_threadpool(mailbox.check)
+        ok_parts.append(
+            f"приём: {info['folder']} — писем {info['total']}, "
+            f"непрочитанных {info['unseen']} ({info['auth']})"
         )
-    store.log_event("setup_mail", actor_of(request), message[:160])
-    return RedirectResponse(
-        f"/ui/setup?flash={quote('шаг 3 готов: ' + message[:140])}", status_code=status.HTTP_303_SEE_OTHER
+    except ImapError as exc:
+        bad_parts.append(f"приём: {exc}")
+    except Exception as exc:  # noqa: BLE001 - OAuth/сеть не должны ронять страницу
+        bad_parts.append(f"приём: {str(exc)[:160]}")
+
+    if mailer.enabled:
+        try:
+            message = await run_in_threadpool(check_connection, settings)
+            ok_parts.append("отправка: " + message)
+        except MailError as exc:
+            bad_parts.append("отправка: " + str(exc)[:200])
+        except Exception as exc:  # noqa: BLE001
+            bad_parts.append("отправка: " + str(exc)[:160])
+    else:
+        bad_parts.append("отправка: выключена (KPBOT_SMTP_ENABLED=false)")
+
+    summary = " · ".join(ok_parts + bad_parts)
+    store.log_event("setup_mail", actor_of(request), summary[:300])
+    return page(
+        "setup.html", request, code=200,
+        active_page="setup", state=setup_state(),
+        flash=" · ".join(ok_parts),
+        error=" · ".join(bad_parts),
     )
 
 
@@ -1223,6 +1330,7 @@ def admin_context(request: Request) -> dict:
     # Размер базы — той, в которой работает администратор: у клиента своя база,
     # и цифра основной базы показывала бы ему чужой файл.
     db_path = current_supplier_db(settings.db_path)
+    mail = mail_state()
     return {
         "users": store.users(),
         "blocked_users": store.blocked_users(),
@@ -1236,11 +1344,12 @@ def admin_context(request: Request) -> dict:
         "diagnostics": {
             "llm": bool(settings.llm_enabled and settings.llm_base_url),
             "llm_model": settings.llm_model or "—",
-            "smtp": bool(mailer.enabled and mailer.host),
+            "smtp": mail["smtp_ready"],
             "telegram": bool(settings.telegram_enabled and settings.telegram_bot_token),
             "max": bool(settings.max_enabled and settings.max_bot_token),
-            "imap": settings.imap_user or "—",
-            "imap_folder": settings.imap_folder,
+            "imap": mail["imap_user"] or "—",
+            "imap_ready": mail["imap_ready"],
+            "imap_folder": mail["imap_folder"],
             "pdf": settings.pdf_enabled,
             "env": "боевой" if settings.is_production else "разработка",
             "db_mb": round(db_path.stat().st_size / 1024 / 1024, 2) if db_path.exists() else 0,
@@ -1297,12 +1406,34 @@ def _tenant_name() -> str:
     return ""
 
 
+def session_tenant(request: Request) -> str:
+    """Код клиента, за который выдан вход (часть сессии до двоеточия).
+
+    Нужен, чтобы отличить владельца сервиса от администратора клиента даже
+    тогда, когда владелец временно смотрит базу клиента: сессия у него всё ещё
+    выдана основной базой.
+    """
+    sub = user_from_session(
+        settings.session_secret, session_of(request), settings.session_ttl_seconds
+    )
+    return sub.partition(":")[0] if sub else ""
+
+
 def is_owner(request: Request) -> bool:
-    """Владелец сервиса: администратор основной базы (не клиентской)."""
+    """Владелец сервиса: администратор, чей вход выдан основной базой.
+
+    Раньше проверялось «в какой базе я сейчас»: после перехода в базу клиента
+    владелец терял доступ к разделу «Клиенты» и не мог вернуться — приходилось
+    выходить и входить заново. Личность владельца от выбранной базы не зависит.
+    """
     if not is_admin_request(request):
         return False
-    current = _tenant_db.get()
-    return current is None or current == settings.db_path
+    user = current_user(request)
+    if user is None:
+        # общий пароль (демо): личности нет, работаем по текущей базе
+        current = _tenant_db.get()
+        return current is None or Path(current) == Path(settings.db_path)
+    return session_tenant(request) == "default"
 
 
 def _send_status_emails(recipients: list[str], subject: str, body: str) -> int:
@@ -1324,21 +1455,39 @@ def _send_status_emails(recipients: list[str], subject: str, body: str) -> int:
     return sent
 
 
+def _ops_tenants() -> list[dict]:
+    """Список клиентов для панели владельца: с признаком «файл базы на месте».
+
+    «Активен» без файла — это отказ в обслуживании: владелец должен увидеть это
+    в списке, а не узнать от клиента.
+    """
+    registry.ensure_default()
+    tenants = registry.list()
+    for tenant in tenants:
+        tenant["db_exists"] = Path(tenant["db_path"]).exists()
+    return tenants
+
+
+def _ops_keyed(tenants: list[dict]) -> dict[str, bool]:
+    return {tenant["id"]: registry.has_key(tenant["id"]) for tenant in tenants}
+
+
 @app.get("/ui/ops", response_class=HTMLResponse)
-def ui_ops(request: Request, flash: str = ""):
+def ui_ops(request: Request, flash: str = "", error: str = ""):
     if not is_authenticated(request):
         return login_redirect(request)
     if not is_owner(request):
         raise HTTPException(status_code=403, detail="раздел владельца сервиса")
-    tenants = registry.list()
-    keyed = {tenant["id"]: registry.has_key(tenant["id"]) for tenant in tenants}
+    tenants = _ops_tenants()
     return page(
         "ops.html",
         request,
         active_page="ops",
         tenants=tenants,
-        keyed=keyed,
+        keyed=_ops_keyed(tenants),
+        current_tenant=current_supplier_tenant(request),
         flash=flash[:300],
+        error=error[:300],
     )
 
 
@@ -1349,32 +1498,75 @@ async def ui_ops_create(request: Request):
     form = await verified_form(request)
     name = str(form.get("name", "")).strip()[:120]
     email = normalize_email(str(form.get("email", "")))
-    if not name or "@" not in email:
+    if not name:
         return RedirectResponse(
-            f"/ui/ops?flash={quote('нужны название и почта администратора')}", status_code=status.HTTP_303_SEE_OTHER
+            f"/ui/ops?error={quote('нужно название клиента')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    if len(email) > 320 or not EMAIL_RE.fullmatch(email):
+        return RedirectResponse(
+            f"/ui/ops?error={quote('нужна корректная почта администратора')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    # Логин ищется по всем базам при входе: два клиента с одной почтой означают,
+    # что второй администратор не сможет войти — его найдёт база первого.
+    taken = registry.find_by_login(email)
+    if taken:
+        return RedirectResponse(
+            f"/ui/ops?error={quote('эта почта уже используется клиентом «' + taken[0]['name'] + '»')}",
+            status_code=status.HTTP_303_SEE_OTHER,
         )
 
-    tenant = registry.create(name, settings.tenants_dir / f"{uuid.uuid4().hex[:12]}.sqlite3")
-    path = Path(tenant["db_path"])
+    tenant_id = uuid.uuid4().hex[:12]
+    path = settings.tenants_dir / f"{tenant_id}.sqlite3"
+    while path.exists():  # совпадение имени файла не должно подсунуть чужую базу
+        tenant_id = uuid.uuid4().hex[:12]
+        path = settings.tenants_dir / f"{tenant_id}.sqlite3"
     path.parent.mkdir(parents=True, exist_ok=True)
-    tenant_store = Store(path)
-    tenant_store.init_schema()
+    try:
+        tenant = registry.create(name, path, tenant_id=tenant_id)
+    except Exception as exc:  # noqa: BLE001 - реестр может быть занят
+        log.warning("клиент не создан: %s", exc)
+        return RedirectResponse(
+            f"/ui/ops?error={quote('клиент не создан: ' + str(exc)[:120])}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
 
     password = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(12))
     try:
-        tenant_store.create_user(email=email, password=password, role=ROLE_ADMIN, name="Администратор")
+        tenant_store = Store(path)
+        tenant_store.init_schema()
+        tenant_store.create_user(
+            email=email, password=password, role=ROLE_ADMIN, name="Администратор"
+        )
     except Exception as exc:  # noqa: BLE001 - показываем причину владельцу
-        registry.set_status(tenant["id"], "paused")
+        # Откат: клиент без входа — половина клиента. Раньше он оставался
+        # в списке «приостановленным», и убрать его из интерфейса было нечем.
+        try:
+            registry.delete(tenant["id"])
+        except Exception:  # noqa: BLE001 - реестр уже мог отказать
+            log.warning("не удалось удалить запись клиента %s", tenant["id"], exc_info=True)
+        for suffix in ("", "-wal", "-shm"):
+            path.with_name(path.name + suffix).unlink(missing_ok=True)
+        store.log_event(
+            "tenant_create_failed", actor_of(request), f"{name} / {email}: {exc}"[:300]
+        )
         return RedirectResponse(
-            f"/ui/ops?flash={quote('клиент создан, но пользователь не заведён: ' + str(exc)[:100])}",
+            f"/ui/ops?error={quote('клиент не создан: ' + str(exc)[:120])}",
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
     store.log_event("tenant_created", actor_of(request), f"{name} · {tenant['id']} · {email}")
     flash = f"клиент «{name}»: вход {email} · пароль {password} (покажется один раз)"
+    tenants = _ops_tenants()
     # Отвечаем страницей, а не редиректом: пароль не должен попадать в адресную
     # строку, историю браузера и логи reverse-proxy.
-    return page("ops.html", request, active_page="ops", tenants=registry.list(), flash=flash)
+    return page(
+        "ops.html", request, active_page="ops", tenants=tenants,
+        keyed=_ops_keyed(tenants),
+        current_tenant=current_supplier_tenant(request),
+        flash=flash,
+    )
 
 
 @app.post("/ui/ops/switch")
@@ -1385,7 +1577,19 @@ async def ui_ops_switch(request: Request):
     tenant_id = str(form.get("tenant_id", "")).strip()
     tenant = registry.get(tenant_id)
     if tenant is None:
-        return RedirectResponse(f"/ui/ops?flash={quote('клиент не найден')}", status_code=status.HTTP_303_SEE_OTHER)
+        return RedirectResponse(f"/ui/ops?error={quote('клиент не найден')}", status_code=status.HTTP_303_SEE_OTHER)
+    if not Path(tenant["db_path"]).exists():
+        return RedirectResponse(
+            f"/ui/ops?error={quote('база клиента не найдена — восстановите её из бэкапа')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    if tenant["id"] != "default" and tenant["status"] != "active":
+        # Иначе кука выставляется, middleware видит приостановленного клиента и
+        # выбрасывает владельца на вход — со стороны это «кнопка разлогинивает».
+        return RedirectResponse(
+            f"/ui/ops?error={quote('клиент приостановлен — сначала включите его')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
 
     response = RedirectResponse("/ui", status_code=status.HTTP_303_SEE_OTHER)
     if tenant["id"] == registry.ensure_default():
@@ -1410,10 +1614,34 @@ async def ui_ops_status(request: Request):
         raise HTTPException(status_code=403, detail="раздел владельца сервиса")
     form = await verified_form(request)
     tenant_id = str(form.get("tenant_id", "")).strip()
-    status_value = str(form.get("status", "active")).strip()
+    status_value = str(form.get("status", "")).strip()
+    if status_value not in ("active", "paused"):
+        return RedirectResponse(
+            f"/ui/ops?error={quote('статус клиента: active или paused')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    tenant = registry.get(tenant_id)
+    if tenant is None:
+        return RedirectResponse(
+            f"/ui/ops?error={quote('клиент не найден')}", status_code=status.HTTP_303_SEE_OTHER
+        )
+    if tenant["id"] == "default" and status_value == "paused":
+        # Основная база — это вход владельца, а не клиент: «пауза» здесь ничего
+        # не останавливает и только путает (статус в списке врёт).
+        return RedirectResponse(
+            f"/ui/ops?error={quote('основную базу нельзя приостановить')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     registry.set_status(tenant_id, status_value)
     store.log_event("tenant_status", actor_of(request), f"{tenant_id} → {status_value}")
-    return RedirectResponse(f"/ui/ops?flash={quote('статус обновлён')}", status_code=status.HTTP_303_SEE_OTHER)
+    response = RedirectResponse(
+        f"/ui/ops?flash={quote('статус обновлён')}", status_code=status.HTTP_303_SEE_OTHER
+    )
+    if status_value == "paused" and current_supplier_tenant(request) == tenant_id:
+        # Приостановили базу, в которой сейчас работаем: возвращаемся в основную,
+        # иначе следующий запрос с этой кукой — принудительный выход.
+        response.delete_cookie(TENANT_COOKIE, path="/")
+    return response
 
 
 @app.post("/ui/ops/key")
@@ -1425,17 +1653,17 @@ async def ui_ops_key(request: Request):
     tenant_id = str(form.get("tenant_id", "")).strip()
     tenant = registry.get(tenant_id)
     if tenant is None:
-        return RedirectResponse(f"/ui/ops?flash={quote('клиент не найден')}", status_code=status.HTTP_303_SEE_OTHER)
+        return RedirectResponse(f"/ui/ops?error={quote('клиент не найден')}", status_code=status.HTTP_303_SEE_OTHER)
     key = registry.issue_key(tenant["id"])
     store.log_event("tenant_key", actor_of(request), tenant["id"])
-    tenants = registry.list()
-    keyed = {item["id"]: registry.has_key(item["id"]) for item in tenants}
+    tenants = _ops_tenants()
     return page(
         "ops.html",
         request,
         active_page="ops",
         tenants=tenants,
-        keyed=keyed,
+        keyed=_ops_keyed(tenants),
+        current_tenant=current_supplier_tenant(request),
         flash=f"Ключ API для «{tenant['name']}»: {key} — сохраните, больше не покажется",
         new_key=key,
     )

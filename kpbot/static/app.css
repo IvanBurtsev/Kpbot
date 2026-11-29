@@ -195,6 +195,26 @@ p:last-child { margin-bottom: 0; }
   margin-top: 12px;
 }
 
+/* Форма «Новый клиент»: на десктопе поля не должны сжиматься до подсказки.
+   Без flex-basis они делили строку с кнопкой и обрезали плейсхолдер. */
+.ops-create input[type=text],
+.ops-create input[type=email] {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.ops-create button {
+  flex: 0 0 auto;
+}
+
+/* Код клиента — один токен: в узкой колонке он рвался на две строки
+   («d97f880f5» + «823»), и его нельзя было скопировать глазами. */
+@media (min-width: 769px) {
+  .ops-table td[data-label="Код"] code {
+    white-space: nowrap;
+  }
+}
+
 .stack label, .row label {
   display: flex;
   flex-direction: column;
@@ -774,10 +794,25 @@ tr.needs-attention td {
   .row {
     flex-direction: column;
     gap: 8px;
+    /* align-items:center из базового правила в колонке сжимал label
+       до ширины текста: поля ИНН/КПП и телефона стояли уже остальных. */
+    align-items: stretch;
+  }
+
+  .row label {
+    width: 100%;
   }
 
   .row input, .row select {
     width: 100%;
+  }
+
+  /* Цвет — не текстовое поле: растянутая на всю ширину палитра выглядит
+     как полоса и не помогает выбрать цвет. */
+  .row input[type=color] {
+    width: 72px;
+    height: 40px;
+    padding: 3px;
   }
 
   .row button {

@@ -141,6 +141,20 @@ class TenantRegistry:
         with closing(self._connect()) as conn, conn:
             conn.execute("UPDATE tenants SET name = ? WHERE id = ?", (name.strip(), tenant_id))
 
+    def delete(self, tenant_id: str) -> bool:
+        """Удаляет запись реестра вместе с ключом API.
+
+        Нужно для отката: если база клиента не создалась или администратор не
+        завёлся, половина клиента не должна оставаться в списке — войти в неё
+        некому, а убрать из интерфейса было бы нечем.
+        """
+        if not tenant_id or tenant_id == "default":
+            raise ValueError("основную базу из реестра не удаляют")
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM tenant_keys WHERE tenant_id = ?", (tenant_id,))
+            cursor = conn.execute("DELETE FROM tenants WHERE id = ?", (tenant_id,))
+            return cursor.rowcount > 0
+
     def find_by_login(self, email: str) -> list[dict]:
         """Клиенты, в базе которых есть такой логин: вход без угадывания клиента."""
         email = (email or "").strip().lower()

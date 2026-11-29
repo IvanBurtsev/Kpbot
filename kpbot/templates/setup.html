@@ -4,9 +4,10 @@
 <section class="card">
   <h1>Подключение сервиса</h1>
   {% if flash %}<p class="ok">{{ flash }}</p>{% endif %}
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
 
   {% if state.done %}
-  <p class="ok"><b>Готово — можно принимать заявки.</b> Все три шага пройдены.</p>
+  <p class="ok"><b>Готово — можно принимать заявки и отправлять КП.</b> Все три шага пройдены.</p>
   {% else %}
   <p class="error"><b>Не всё готово.</b> Красные шаги ниже нужно закрыть — иначе КП уходят
     без ваших реквизитов, без прайса или без почты.</p>
@@ -28,7 +29,8 @@
     <div class="stat">
       <div class="label">3. Почта</div>
       <div class="value">
-        {% if state.mail_ready %}<span class="badge s-ok">готова</span>{% else %}<span class="badge s-rejected">не подключена</span>{% endif %}
+        <span class="badge {% if state.imap_ready %}s-ok{% else %}s-rejected{% endif %}">приём</span>
+        <span class="badge {% if state.smtp_ready %}s-ok{% else %}s-rejected{% endif %}">отправка</span>
       </div>
     </div>
   </div>
@@ -52,6 +54,11 @@
       <label>Почта для клиентов <input type="email" name="email" value="{{ state.company.email }}" maxlength="120"></label>
     </div>
     <label>Подписант <input type="text" name="signer" value="{{ state.company.signer }}" maxlength="200"></label>
+    <p class="muted small">
+      Банковские реквизиты для счетов и УПД (расчётный счёт, банк, БИК, корр. счёт)
+      заполняются в <a href="/ui/admin?tab=company">админке, вкладка «Компания»</a> —
+      в КП они не печатаются.
+    </p>
     <div class="row">
       <label>Цвет компании
         <input type="color" name="color" value="{{ state.company.color or '#1a5fd0' }}">
@@ -87,26 +94,47 @@
 
 <section class="card">
   <h2>Шаг 3. Почта</h2>
-  {% if state.mail_ready %}
-  <p class="small">Настроено: <code>{{ state.smtp_user or "—" }}</code> через
-    <code>{{ state.smtp_host }}:{{ state.smtp_port }}</code></p>
-  {% else %}
-  <p class="small warn">Отправка писем не настроена. Нужны данные ящика:
-    сервер, порт, логин и пароль приложения.</p>
-  {% endif %}
   <p class="muted small">
-    Приём заявок: письма берутся из папки <code>{{ state.imap_folder }}</code>
-    ящика <code>{{ state.imap_user or "не задан" }}</code>.
+    Приём заявок и отправка КП — разные каналы, поэтому проверяются отдельно.
+    Настройки этой базы важнее общих из <code>.env</code>.
+  </p>
+  <p class="small">
+    Приём (IMAP):
+    <code>{{ state.imap_user or "—" }}</code> @
+    <code>{{ state.imap_host or "—" }}:{{ state.imap_port }}</code>,
+    папка <code>{{ state.imap_folder }}</code> ·
+    {% if state.imap_ready %}
+    <span class="badge s-ok">настроен</span>, вход: {{ state.imap_credential }}
+    {% else %}
+    <span class="warn">не хватает входа</span> — нужен пароль приложения или OAuth.
+    {% endif %}
+  </p>
+  <p class="small">
+    Отправка (SMTP):
+    {% if state.smtp_host %}
+    <code>{{ state.smtp_user or "—" }}</code> @
+    <code>{{ state.smtp_host }}:{{ state.smtp_port }}</code>,
+    отправитель <code>{{ state.smtp_from or "—" }}</code> ·
+    {% else %}
+    сервер не задан ·
+    {% endif %}
+    {% if state.smtp_ready %}
+    <span class="badge s-ok">настроена</span>
+    {% else %}
+    <span class="warn">не настроена</span> — КП не сможет уйти клиенту письмом.
+    {% endif %}
   </p>
   <form method="post" action="/ui/setup/mail">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit">Проверить почту</button>
   </form>
-  {% if not state.mail_ready %}
+  {% if not state.imap_ready or not state.smtp_ready %}
   <p class="muted small">
-    Почтовые данные хранятся в настройках сервера, а не в базе — так пароль не попадает
-    в резервные копии. Их прописывает администратор командой
-    <code>python -m kpbot.cli smtp-setup</code>, после чего эта кнопка покажет результат.
+    Почтовые данные хранятся в настройках сервера или клиента, а не в базе КП — так пароль
+    не попадает в резервные копии. Приём настраивается командой
+    <code>python -m kpbot.cli mail-setup</code> (для клиента — с <code>--tenant</code>),
+    отправка — <code>python -m kpbot.cli smtp-setup</code>. После этого кнопка выше
+    покажет результат по обоим каналам.
   </p>
   {% endif %}
 </section>
