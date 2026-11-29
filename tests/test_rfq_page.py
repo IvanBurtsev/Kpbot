@@ -250,6 +250,43 @@ class RfqPageTest(unittest.TestCase):
         self.assertEqual(after["status"], "ok")
         self.assertEqual(Decimal(after["qty"]), Decimal("7"))
 
+    def test_confirm_applies_replaced_item(self) -> None:
+        """«Подтвердить» с другим артикулом в поле — подтверждается новый."""
+        rfq_id = self._create()
+        line = self._lines(rfq_id)[0]
+        line.status = LineStatus.AMBIGUOUS
+        pipeline.apply_edits(rfq_id, [line], actor="test", note="похожая строка")
+        old_sku = store.get_rfq(rfq_id)["lines"][0]["matched_sku"]
+        replacement = next(item for item in store.price_items() if item.sku != old_sku)
+
+        html = self.client.get(f"/ui/rfq/{rfq_id}").text
+        response = self.client.post(
+            f"/ui/rfq/{rfq_id}/lines/1/confirm",
+            data={"csrf_token": _csrf(html), "sku": replacement.sku, "qty": "3"},
+        )
+        self.assertEqual(response.status_code, 303)
+        after = store.get_rfq(rfq_id)["lines"][0]
+        self.assertEqual(after["matched_sku"], replacement.sku, "подтвердилась старая позиция")
+        self.assertEqual(after["status"], "ok")
+        self.assertEqual(Decimal(after["qty"]), Decimal("3"))
+
+    def test_confirm_rejects_item_missing_from_price_list(self) -> None:
+        """Прайс заменили: «в прайсе» без позиции в прайсе — ложь в карточке."""
+        rfq_id = self._create()
+        line = self._lines(rfq_id)[0]
+        line.matched_sku = "GONE-SKU-1"
+        line.matched_name = "Позиция из старого прайса"
+        line.status = LineStatus.AMBIGUOUS
+        pipeline.apply_edits(rfq_id, [line], actor="test", note="старый прайс")
+
+        html = self.client.get(f"/ui/rfq/{rfq_id}").text
+        response = self.client.post(
+            f"/ui/rfq/{rfq_id}/lines/1/confirm", data={"csrf_token": _csrf(html)}
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("нет в прайсе", _flash(response))
+        self.assertNotEqual(store.get_rfq(rfq_id)["lines"][0]["status"], "ok")
+
     def test_empty_quote_is_explained(self) -> None:
         rfq_id = self._create()
         html = self.client.get(f"/ui/rfq/{rfq_id}").text

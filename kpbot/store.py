@@ -157,7 +157,11 @@ CREATE TABLE IF NOT EXISTS outbox(
     attempts   INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
-    sent_at    TEXT
+    sent_at    TEXT,
+    -- Письмо снято с отправки: заявку отклонили или расчёт изменили. Без этой
+    -- отметки очередь нельзя отличить от «ещё не отправлено», и повтор уходил
+    -- клиенту по устаревшему КП.
+    cancelled_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS learned(
@@ -192,6 +196,12 @@ CREATE TABLE IF NOT EXISTS llm_usage(
     created_at        TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_llm_usage_rfq ON llm_usage(rfq_id);
+-- Карточка заявки читает артефакты, журнал и очередь по rfq_id на каждое
+-- открытие. Без индексов это полный просмотр таблиц, который растёт с каждой
+-- правкой строки (журнал пишется на каждый пересчёт).
+CREATE INDEX IF NOT EXISTS ix_artifacts_rfq ON artifacts(rfq_id);
+CREATE INDEX IF NOT EXISTS ix_decisions_rfq ON decisions(rfq_id);
+CREATE INDEX IF NOT EXISTS ix_outbox_rfq ON outbox(rfq_id);
 """
 
 
@@ -323,8 +333,37 @@ class Store:
                     )
                 except sqlite3.OperationalError:
                     pass
+                # письмо снимается с отправки, когда заявку отклонили или
+                # пересчитали: иначе повтор ушёл бы клиенту по старому КП
+                try:
+                    conn.execute("ALTER TABLE outbox ADD COLUMN cancelled_at TEXT")
+                except sqlite3.OperationalError:
+                    pass
                 self._backfill_search_text(conn)
+                self._dedupe_outbox(conn)
             _INITIALIZED.add(key)
+
+    @staticmethod
+    def _dedupe_outbox(conn: sqlite3.Connection) -> None:
+        """Снимает старые копии одного письма, накопленные до этой версии.
+
+        Очередь раньше пополнялась на каждое нажатие «Отправить»: в боевой базе
+        на одну заявку могло лежать несколько одинаковых писем, и после
+        включения SMTP клиент получил бы их все. Оставляем последнюю копию.
+        Повторный запуск ничего не находит — условие уже не совпадает.
+        """
+        try:
+            conn.execute(
+                "UPDATE outbox SET cancelled_at = ?, last_error = 'старая копия письма снята'"
+                " WHERE sent_at IS NULL AND cancelled_at IS NULL AND id NOT IN ("
+                "   SELECT MAX(id) FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL"
+                "   GROUP BY rfq_id"
+                " )",
+                (utcnow(),),
+            )
+        except sqlite3.OperationalError:
+            # База старше колонки cancelled_at: ALTER выше мог не примениться.
+            pass
 
     @staticmethod
     def _backfill_search_text(conn: sqlite3.Connection) -> None:
@@ -498,6 +537,20 @@ class Store:
                 "SELECT * FROM rfq_lines WHERE rfq_id = ? ORDER BY idx", (rfq_id,)
             ).fetchall()
         return {**dict(head), "lines": [dict(row) for row in lines]}
+
+    def compare_and_set_status(self, rfq_id: str, expected: str, new: str) -> bool:
+        """Атомарно меняет статус, только если он всё ещё ожидаемый.
+
+        Два одновременных одобрения проходили проверку перехода оба: журнал
+        получал четыре записи «approved» и четыре черновика письма на одно
+        нажатие. Условный UPDATE выигрывает ровно один запрос.
+        """
+        with closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                "UPDATE rfqs SET status = ? WHERE id = ? AND status = ?",
+                (new, rfq_id, expected),
+            )
+            return (cursor.rowcount or 0) == 1
 
     def set_status(self, rfq_id: str, status: str, *, force: bool = False) -> None:
         """Меняет статус, проверяя допустимость перехода.
@@ -993,8 +1046,28 @@ class Store:
     # ---------- очередь отправки ----------
 
     def enqueue_message(self, *, rfq_id: str, to_addr: str, subject: str, body: str, error: str = "") -> int:
-        """Письмо, которое не ушло: сохраняем, чтобы не потерять, и пробуем позже."""
+        """Письмо, которое не ушло: сохраняем, чтобы не потерять, и пробуем позже.
+
+        На одну заявку в очереди не больше одного письма. Раньше каждое нажатие
+        «Отправить» при недоступной почте добавляло новую строку: три попытки —
+        три одинаковых письма, и после включения SMTP клиент получал их все.
+        Повтор обновляет текст и адрес, а не плодит копии.
+        """
         with closing(self._connect()) as conn, conn:
+            existing = conn.execute(
+                "SELECT id FROM outbox WHERE rfq_id = ? AND sent_at IS NULL"
+                " AND cancelled_at IS NULL ORDER BY id LIMIT 1",
+                (rfq_id,),
+            ).fetchone()
+            if existing is not None:
+                # attempts=1: ручная попытка — новый шанс, а не продолжение
+                # старой серии из пяти автоматических.
+                conn.execute(
+                    "UPDATE outbox SET to_addr = ?, subject = ?, body = ?, attempts = 1,"
+                    " last_error = ?, created_at = ? WHERE id = ?",
+                    (to_addr, subject[:300], body, error[:300], utcnow(), existing["id"]),
+                )
+                return int(existing["id"])
             cursor = conn.execute(
                 "INSERT INTO outbox(rfq_id, to_addr, subject, body, attempts, last_error, created_at)"
                 " VALUES (?, ?, ?, ?, 1, ?, ?)",
@@ -1006,11 +1079,51 @@ class Store:
         limit = max(1, min(int(limit), 100))
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT * FROM outbox WHERE sent_at IS NULL AND attempts < 5"
-                " ORDER BY id LIMIT ?",
+                "SELECT * FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL"
+                " AND attempts < 5 ORDER BY id LIMIT ?",
                 (limit,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def cancel_message(self, message_id: int, reason: str) -> None:
+        """Снимает письмо с отправки: причина видна в очереди и в журнале."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE outbox SET cancelled_at = ?, last_error = ?"
+                " WHERE id = ? AND sent_at IS NULL",
+                (utcnow(), reason[:300], message_id),
+            )
+
+    def cancel_pending_messages(self, rfq_id: str, reason: str) -> int:
+        """Снимает все неотправленные письма заявки (расчёт изменился, отказ)."""
+        with closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                "UPDATE outbox SET cancelled_at = ?, last_error = ?"
+                " WHERE rfq_id = ? AND sent_at IS NULL AND cancelled_at IS NULL",
+                (utcnow(), reason[:300], rfq_id),
+            )
+            return int(cursor.rowcount or 0)
+
+    def last_successful_send_seconds(self, rfq_id: str) -> float | None:
+        """Сколько секунд назад клиенту ушло КП (None — не отправляли).
+
+        Нужно против двойного клика «Отправить»: два одновременных запроса
+        проходят проверку статуса и оба отправляют письмо.
+        """
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT created_at FROM decisions WHERE rfq_id = ? AND action = 'sent'"
+                " ORDER BY id DESC LIMIT 1",
+                (rfq_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            created = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        delta = (datetime.now(timezone.utc) - created).total_seconds()
+        return max(0.0, delta)
 
     def mark_sent(self, message_id: int) -> None:
         with closing(self._connect()) as conn, conn:
@@ -1026,10 +1139,17 @@ class Store:
     def outbox_stats(self) -> dict:
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT COUNT(*) AS total, SUM(CASE WHEN sent_at IS NULL THEN 1 ELSE 0 END) AS pending"
+                "SELECT COUNT(*) AS total,"
+                " SUM(CASE WHEN sent_at IS NULL AND cancelled_at IS NULL THEN 1 ELSE 0 END)"
+                " AS pending,"
+                " SUM(CASE WHEN cancelled_at IS NOT NULL THEN 1 ELSE 0 END) AS cancelled"
                 " FROM outbox"
             ).fetchone()
-        return {"total": int(row["total"] or 0), "pending": int(row["pending"] or 0)}
+        return {
+            "total": int(row["total"] or 0),
+            "pending": int(row["pending"] or 0),
+            "cancelled": int(row["cancelled"] or 0),
+        }
 
     # ---------- обучение на правках ----------
 

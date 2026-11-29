@@ -806,100 +806,108 @@ def cmd_smtp_setup(args: argparse.Namespace) -> int:
     return 0
 
 
-def _retry_one(store: Store, mailer, limit: int) -> tuple[int, int]:
-    """Повтор отправки в одной базе: возвращает (отправлено, не удалось)."""
+def _retry_one(store: Store, mailer, limit: int, *, verbose: bool = False) -> tuple[int, int, int]:
+    """Повтор отправки в одной базе: (отправлено, не удалось, снято с очереди).
+
+    Перед отправкой проверяем, что заявка всё ещё одобрена и что к письму есть
+    вложение: письмо в очереди относится к тому расчёту, который человек видел.
+    Раньше повтор уходил и по отклонённой заявке, и по расчёту, изменённому
+    после сбоя, — клиент получал КП, которого никто не одобрял.
+    """
     from .mailer import MailError, build_kp_message, load_attachments, reply_subject
     from .pipeline import tenant_out_dir
 
-    sent = failed = 0
+    sent = failed = cancelled = 0
     for item in store.pending_messages(limit):
         rfq = store.get_rfq(item["rfq_id"])
         if rfq is None:
-            store.mark_attempt_failed(item["id"], "заявка удалена")
-            failed += 1
+            store.cancel_message(item["id"], "заявка удалена — письмо снято")
+            cancelled += 1
+            continue
+        if rfq.get("status") not in (RfqStatus.APPROVED.value, RfqStatus.SENT.value):
+            reason = f"заявка в статусе «{rfq.get('status')}» — отправка отменена"
+            store.cancel_message(item["id"], reason)
+            store.log(item["rfq_id"], "outbox_cancelled", "cli", reason)
+            if verbose:
+                print(f"  снято: {item['to_addr']} — {reason}")
+            cancelled += 1
             continue
         attachments = load_attachments(
             tenant_out_dir(settings, store.db_path), item["rfq_id"], short=item["rfq_id"][:8]
         )
-        message = build_kp_message(
-            sender=item["to_addr"],
-            from_addr=mailer.from_addr or settings.smtp_user or "no-reply@localhost",
-            subject=item["subject"] or reply_subject(str(rfq.get("subject", ""))),
-            body=item["body"],
-            attachments=attachments,
-            reply_to=settings.smtp_user or "",
-        )
+        if not attachments:
+            store.cancel_message(item["id"], "КП не собрано: к письму нечего приложить")
+            store.log(item["rfq_id"], "outbox_cancelled", "cli", "нет вложений КП")
+            if verbose:
+                print(f"  снято: {item['to_addr']} — нет вложений КП")
+            cancelled += 1
+            continue
+        try:
+            message = build_kp_message(
+                sender=item["to_addr"],
+                from_addr=mailer.from_addr or settings.smtp_user or "no-reply@localhost",
+                subject=item["subject"] or reply_subject(str(rfq.get("subject", ""))),
+                body=item["body"],
+                attachments=attachments,
+                reply_to=settings.smtp_user or "",
+            )
+        except ValueError as exc:
+            # Адрес в старой строке очереди может быть негодным: письмо не
+            # собрать, автоматически оно уже не уйдёт — снимаем и пишем причину.
+            store.cancel_message(item["id"], f"письмо не собрать: {exc}"[:300])
+            cancelled += 1
+            continue
         try:
             mailer.send(message, to=item["to_addr"])
         except MailError as exc:
             store.mark_attempt_failed(item["id"], str(exc))
             store.log(item["rfq_id"], "send_retry_failed", "cli", f"{item['to_addr']}: {exc}"[:300])
+            if verbose:
+                print(f"  не ушло: {item['to_addr']} — {exc}")
             failed += 1
             continue
         store.mark_sent(item["id"])
         store.set_status(item["rfq_id"], RfqStatus.SENT.value, force=True)
         store.log(item["rfq_id"], "sent", "cli:retry", f"кому {item['to_addr']}, вложений {len(attachments)}")
+        if verbose:
+            print(f"  отправлено: {item['to_addr']}")
         sent += 1
-    return sent, failed
+    return sent, failed, cancelled
 
 
 def cmd_retry_outbox(args: argparse.Namespace) -> int:
     """Повторяет отправку писем, которые не ушли с первого раза."""
-    from .mailer import MailError, Mailer, build_kp_message, load_attachments, reply_subject
-    from .pipeline import tenant_out_dir
+    from .mailer import Mailer
 
     mailer = Mailer(settings)
     if getattr(args, "all", False):
-        total_sent = total_failed = 0
+        total_sent = total_failed = total_cancelled = 0
         for tenant_id, name, tenant_store in tenant_stores():
-            sent, failed = _retry_one(tenant_store, mailer, args.limit)
+            sent, failed, cancelled = _retry_one(tenant_store, mailer, args.limit)
             stats = tenant_store.outbox_stats()
-            print(f"  {name}: отправлено {sent}, не удалось {failed}, в очереди {stats['pending']}")
+            print(
+                f"  {name}: отправлено {sent}, не удалось {failed}, снято {cancelled},"
+                f" в очереди {stats['pending']}"
+            )
             total_sent += sent
             total_failed += failed
-        print(f"итог по клиентам: отправлено {total_sent}, не удалось {total_failed}")
+            total_cancelled += cancelled
+        print(
+            f"итог по клиентам: отправлено {total_sent}, не удалось {total_failed},"
+            f" снято {total_cancelled}"
+        )
         return 0 if total_failed == 0 else 1
 
     store = Store(settings.db_path)
-    pending = store.pending_messages(args.limit)
-    if not pending:
+    if not store.pending_messages(args.limit):
         print("очередь пуста")
         return 0
-
-    sent = failed = 0
-    for item in pending:
-        rfq = store.get_rfq(item["rfq_id"])
-        if rfq is None:
-            store.mark_attempt_failed(item["id"], "заявка удалена")
-            failed += 1
-            continue
-        attachments = load_attachments(
-            tenant_out_dir(settings, store.db_path), item["rfq_id"], short=item["rfq_id"][:8]
-        )
-        message = build_kp_message(
-            sender=item["to_addr"],
-            from_addr=mailer.from_addr or settings.smtp_user or "no-reply@localhost",
-            subject=item["subject"] or reply_subject(str(rfq.get("subject", ""))),
-            body=item["body"],
-            attachments=attachments,
-            reply_to=settings.smtp_user or "",
-        )
-        try:
-            mailer.send(message, to=item["to_addr"])
-        except MailError as exc:
-            store.mark_attempt_failed(item["id"], str(exc))
-            store.log(item["rfq_id"], "send_retry_failed", "cli", f"{item['to_addr']}: {exc}"[:300])
-            print(f"  не ушло: {item['to_addr']} — {exc}")
-            failed += 1
-            continue
-        store.mark_sent(item["id"])
-        store.set_status(item["rfq_id"], RfqStatus.SENT.value, force=True)
-        store.log(item["rfq_id"], "sent", "cli:retry", f"кому {item['to_addr']}, вложений {len(attachments)}")
-        print(f"  отправлено: {item['to_addr']}")
-        sent += 1
-
+    sent, failed, cancelled = _retry_one(store, mailer, args.limit, verbose=True)
     stats = store.outbox_stats()
-    print(f"итог: отправлено {sent}, не удалось {failed}, в очереди осталось {stats['pending']}")
+    print(
+        f"итог: отправлено {sent}, не удалось {failed}, снято {cancelled},"
+        f" в очереди осталось {stats['pending']}"
+    )
     return 0 if failed == 0 else 1
 
 

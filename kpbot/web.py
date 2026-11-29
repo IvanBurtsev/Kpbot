@@ -2547,6 +2547,23 @@ async def ui_line_confirm(request: Request, rfq_id: str, idx: int):
         return back_to(rfq_id, "строка не найдена")
     if not target.matched_sku:
         return back_to(rfq_id, "у строки нет подобранной позиции — выберите её вручную")
+    # «Подтвердить» стоит в той же форме, что артикул и количество: человек мог
+    # заменить позицию и нажать зелёную кнопку. Раньше применялось только
+    # количество, и подтверждалась старая позиция — правка терялась молча.
+    # Прайс могли и заменить: подтверждение строки, которой в нём уже нет, дало
+    # бы статус «в прайсе» и строку, молча выброшенную из расчёта.
+    raw_sku = str(form.get("sku", "")).strip() or target.matched_sku
+    item = resolve_price_item(raw_sku)
+    if item is None:
+        return back_to(
+            rfq_id,
+            "этой позиции нет в прайсе — выберите её заново или удалите строку",
+        )
+    if raw_sku != target.matched_sku:
+        target.match_score = 1.0
+    target.matched_sku = item.sku
+    target.matched_name = item.name
+    target.unit = item.unit
     # «Подтвердить» стоит в той же форме, что количество и артикул: человек мог
     # поправить их и нажать именно эту кнопку. Раньше правка молча терялась.
     raw_qty = str(form.get("qty", "")).strip()
@@ -2749,11 +2766,24 @@ async def ui_rfq_send(request: Request, rfq_id: str):
     if not EMAIL_RE.fullmatch(to):
         return back_to(rfq_id, "нужен корректный адрес получателя")
 
+    # Двойной клик «Отправить»: два запроса проходят проверку статуса и оба
+    # отправляют письмо. Клиент получает два КП, а журнал — две «отправки».
+    recent = store.last_successful_send_seconds(rfq_id)
+    if recent is not None and recent < 30:
+        return back_to(
+            rfq_id,
+            "КП только что отправлено — повторите через минуту, "
+            "если нужно отправить ещё раз",
+        )
+
     quote = store.get_quote(rfq_id)
     if quote is None:
         return back_to(rfq_id, "КП ещё не рассчитано")
 
-    body = str(form.get("body", "")).strip() or build_reply_text_from_store(
+    # Письмо хранится в очереди и уходит как есть: много мегабайт текста в
+    # письме — это не заявка, а ошибка вставки. Ограничение то же, что на
+    # разбор входящего письма.
+    body = str(form.get("body", "")).strip()[: settings.max_email_text_chars] or build_reply_text_from_store(
         rfq, quote, rfq_id, pipeline.company(), valid_days=settings.quote_valid_days
     )
     attachments = load_attachments(pipeline.out_dir(), rfq_id, short=rfq_id[:8])

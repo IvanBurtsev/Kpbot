@@ -7,7 +7,8 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from io import BytesIO
 from pathlib import Path
 
-from .domain import LineStatus, PriceItem
+from .domain import LineStatus, PriceItem, RfqStatus
+from .render import dt_ru
 
 CENT = Decimal("0.01")
 
@@ -64,6 +65,20 @@ STATUS_LABELS = {
     LineStatus.INVALID.value: "нет количества или единицы",
 }
 
+# Статус заявки в выгрузке — по-русски, как в карточке и очереди. Английские
+# значения («rejected», «human_review») в файле для менеджера и 1С читаются как
+# технический мусор: их видел человек, а не программа.
+RFQ_STATUS_LABELS = {
+    RfqStatus.RECEIVED.value: "принята",
+    RfqStatus.PARSED.value: "разобрана",
+    RfqStatus.PRICED.value: "рассчитана",
+    RfqStatus.DRAFT_READY.value: "КП готово",
+    RfqStatus.HUMAN_REVIEW.value: "на проверке",
+    RfqStatus.APPROVED.value: "одобрена",
+    RfqStatus.SENT.value: "КП отправлено",
+    RfqStatus.REJECTED.value: "отказ",
+}
+
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 
@@ -106,8 +121,12 @@ def build_rfq_xlsx(
         ("Номер", rfq["id"][:8].upper()),
         ("От кого", rfq["sender"]),
         ("Тема", rfq["subject"]),
-        ("Получено", rfq.get("created_at", "")),
-        ("Статус", rfq.get("status", "")),
+        # Время в базе — UTC ISO; в файле нужен тот же формат, что в карточке.
+        ("Получено", dt_ru(rfq.get("created_at", ""))),
+        (
+            "Статус",
+            RFQ_STATUS_LABELS.get(rfq.get("status", ""), rfq.get("status", "")),
+        ),
     )
     for offset, (label, value) in enumerate(meta, start=3):
         sheet.cell(row=offset, column=1, value=label).font = bold

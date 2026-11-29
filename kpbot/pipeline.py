@@ -678,6 +678,13 @@ class Pipeline:
         # Отправленную заявку возвращаем в работу принудительно: у sent нет
         # переходов, а исправление незаконного документа — исключение.
         self.store.set_status(rfq_id, status_for(quote).value, force=was_sent)
+        # Строки и снимок изменились: письмо в очереди описывает старый расчёт.
+        # Отправлять его нельзя — клиент получил бы текст с другими суммами.
+        cancelled = self.store.cancel_pending_messages(
+            rfq_id, "расчёт изменён — письмо из очереди неактуально"
+        )
+        if cancelled:
+            self.store.log(rfq_id, "outbox_cancelled", actor, f"снято писем: {cancelled}")
 
         parsed = ParsedEmail(
             sender=rfq["sender"],
@@ -831,24 +838,40 @@ class Pipeline:
                 f"расчёт сделан по ставке {rates}: с 01.01.2026 она не применяется. "
                 "Пересчитайте заявку по действующей ставке перед одобрением"
             )
-        self.store.log(rfq_id, "approved", actor, comment)
+        # Условный переход: из четырёх одновременных одобрений запись проходит
+        # только у одного, остальные получают понятный отказ вместо четырёх
+        # строк «approved» и четырёх черновиков письма.
+        if not self.store.compare_and_set_status(
+            rfq_id, current.value, RfqStatus.APPROVED.value
+        ):
+            raise ValidationError("заявку уже одобрили или её статус изменился — обновите страницу")
 
-        reply = build_reply_text_from_store(
-            rfq,
-            quote,
-            rfq_id,
-            self.company(),
-            valid_days=self.cfg.quote_valid_days,
-        )
-        sent_path = self._write_outbox(rfq_id, rfq, reply)
-        self.store.add_artifact(rfq_id, "reply_eml", sent_path, sha256_bytes(sent_path.read_bytes()))
+        try:
+            self.store.log(rfq_id, "approved", actor, comment)
+            reply = build_reply_text_from_store(
+                rfq,
+                quote,
+                rfq_id,
+                self.company(),
+                valid_days=self.cfg.quote_valid_days,
+            )
+            sent_path = self._write_outbox(rfq_id, rfq, reply)
+            self.store.add_artifact(
+                rfq_id, "reply_eml", sent_path, sha256_bytes(sent_path.read_bytes())
+            )
+        except Exception:
+            # Не оставляем заявку «одобренной без черновика»: возвращаем прежний
+            # статус, чтобы человек мог повторить одобрение, а не искать причину.
+            self.store.compare_and_set_status(
+                rfq_id, RfqStatus.APPROVED.value, current.value
+            )
+            raise
 
         # «Отправлено» ставит только фактическая отправка (SMTP). Одобрение —
         # это «КП проверено и готово»: заявка остаётся редактируемой, а черновик
         # письма лежит в outbox. Раньше при выключенном SMTP одобрение ставило
         # sent, и заявка навсегда теряла возможность правки, хотя письмо не ушло.
         status = RfqStatus.APPROVED.value
-        self.store.set_status(rfq_id, status)
         if self.cfg.smtp_enabled:
             self.store.log(rfq_id, "awaiting_send", actor, "одобрено, ждёт отправки по SMTP")
         else:
@@ -875,7 +898,13 @@ class Pipeline:
         if self.store.get_rfq(rfq_id) is None:
             raise KeyError(rfq_id)
         self.store.set_status(rfq_id, RfqStatus.REJECTED.value)
+        # Отказ — решение человека: письмо, ждавшее повтора, отправлять нельзя.
+        cancelled = self.store.cancel_pending_messages(
+            rfq_id, "заявка отклонена — письмо снято с отправки"
+        )
         self.store.log(rfq_id, "rejected", actor, reason)
+        if cancelled:
+            self.store.log(rfq_id, "outbox_cancelled", actor, f"снято писем: {cancelled}")
 
     def _write_outbox(self, rfq_id: str, rfq: dict, body: str) -> Path:
         from .mailparse import build_reply_eml

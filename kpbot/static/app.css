@@ -1444,11 +1444,12 @@ code { overflow-wrap: anywhere; }
 }
 
 @media (max-width: 768px) {
-  /* Расчёт на телефоне: убираем артикул и единицу, иначе таблица режется.
-     Цена и сумма остаются — это то, что проверяет менеджер. */
+  /* Расчёт на телефоне: убираем номер строки и единицу измерения, иначе
+     таблица режется. Количество, цена и сумма остаются: без количества
+     нельзя проверить «цена × кол-во = сумма», а это и есть проверка КП. */
   .grid { min-width: 0; }
-  .grid th:nth-child(3), .grid td:nth-child(3),
-  .grid th:nth-child(4), .grid td:nth-child(4) { display: none; }
+  .grid th:nth-child(1), .grid td:nth-child(1),
+  .grid th:nth-child(3), .grid td:nth-child(3) { display: none; }
   .grid th, .grid td { font-size: 11px; padding: 5px 4px; }
 
   /* Поля формы не должны вылезать за карточку */

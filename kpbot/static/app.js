@@ -96,3 +96,17 @@
     });
   });
 })();
+
+// То же для отдельной кнопки внутри формы: «Удалить» стоит рядом с
+// «Сохранить» и отправляет ту же форму через formaction. Подтверждение на всей
+// форме запрещало бы и сохранение, поэтому вопрос задаётся по кнопке.
+(function () {
+  document.querySelectorAll("button[data-confirm]").forEach(function (button) {
+    button.addEventListener("click", function (event) {
+      var question = button.getAttribute("data-confirm");
+      if (question && !window.confirm(question)) {
+        event.preventDefault();
+      }
+    });
+  });
+})();

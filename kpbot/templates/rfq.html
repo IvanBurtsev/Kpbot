@@ -146,7 +146,8 @@
                 Подтвердить
               </button>
               {% endif %}
-              <button type="submit" class="mini danger" formaction="/ui/rfq/{{ rfq.id }}/lines/{{ l.idx }}/delete">
+              <button type="submit" class="mini danger" formaction="/ui/rfq/{{ rfq.id }}/lines/{{ l.idx }}/delete"
+                      data-confirm="Удалить строку из расчёта? КП пересчитается.">
                 Удалить
               </button>
             </div>

@@ -123,6 +123,25 @@ class EditFlowTest(unittest.TestCase):
         self.assertIn("spreadsheetml", response.headers["content-type"])
         self.assertTrue(response.content.startswith(b"PK"))
 
+    def test_export_uses_russian_status_and_msk_time(self) -> None:
+        """В файле для менеджера — те же статус и время, что в карточке."""
+        import re
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        rfq_id = self._create_rfq("уголок 50х50 — 10 шт")
+        response = self.client.get(f"/ui/rfq/{rfq_id}/export.xlsx")
+        book = load_workbook(BytesIO(response.content))
+        sheet = book["Расчёт"]
+        values = [str(cell.value) for row in sheet.iter_rows() for cell in row if cell.value is not None]
+        self.assertIn("КП готово", values, "статус заявки остался английским")
+        self.assertNotIn("draft_ready", values)
+        self.assertTrue(
+            any(re.fullmatch(r"\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}", value) for value in values),
+            "дата получения не в формате ДД.ММ.ГГГГ ЧЧ:ММ",
+        )
+
     def test_sent_rfq_cannot_be_edited(self) -> None:
         rfq_id = self._create_rfq("уголок 50х50 — 10 шт")
         # sent ставит только фактическая отправка; в тесте доводим статус вручную
@@ -142,7 +161,12 @@ class EditFlowTest(unittest.TestCase):
 class BackupTest(unittest.TestCase):
     def test_backup_creates_copy_and_rotates(self) -> None:
         from kpbot.cli import main
+        from kpbot.store import Store
 
+        # Модуль можно запустить отдельно (`-p test_edits.py`): тогда базы ещё
+        # нет, и `backup` честно отвечает «базы нет» — тест падал из-за порядка,
+        # а не из-за ошибки. База должна существовать до первого бэкапа.
+        Store(settings.db_path)
         backups = settings.data_dir / "backups"
         shutil.rmtree(backups, ignore_errors=True)
 
