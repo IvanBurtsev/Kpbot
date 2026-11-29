@@ -28,6 +28,16 @@ class PilotReportTest(unittest.TestCase):
         self.assertIn("Отчёт пилота", response.text)
         self.assertIn("строк разобрано без человека", response.text)
         self.assertIn("Стоимость разбора", response.text)
+        # Отчёт для клиента: статусы по-русски, время по Москве, без кэша.
+        self.assertNotIn("draft_ready", response.text)
+        self.assertNotIn("human_review", response.text)
+        self.assertIn("МСК", response.text)
+        self.assertEqual(response.headers.get("cache-control"), "no-store")
+
+    def test_report_statuses_are_translated(self) -> None:
+        html = build_pilot_report(store, days=30)
+        self.assertIn("КП готово", html)
+        self.assertNotIn("draft_ready", html)
 
     def test_report_builder_without_data(self) -> None:
         data_dir = TMP / "empty"

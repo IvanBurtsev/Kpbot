@@ -1232,7 +1232,12 @@ class Store:
     # ---------- метрики времени ----------
 
     def rfq_timing(self, rfq_id: str) -> dict:
-        """Два разных числа: сколько шёл разбор и сколько письмо ждало в очереди."""
+        """Два разных числа: сколько шёл разбор и сколько письмо ждало в очереди.
+
+        Отсчёт — от момента, когда сервис принял письмо (`created_at`), а не от
+        заголовка Date: у письма может быть старая/неверная дата (пересылка,
+        ручная загрузка демо-письма), и тогда «ожидание» превращалось в дни.
+        """
         with closing(self._connect()) as conn:
             row = conn.execute(
                 "SELECT r.created_at AS received, r.received_at AS mail_date,"
@@ -1243,13 +1248,13 @@ class Store:
             ).fetchone()
         if row is None:
             return {}
-        start = row["mail_date"] if _parse_dt(row["mail_date"] or "") else row["received"]
-        total = _seconds_between(start, row["quoted"]) if row["quoted"] else None
+        total = _seconds_between(row["received"], row["quoted"]) if row["quoted"] else None
         duration = (row["duration_ms"] / 1000) if row["duration_ms"] is not None else None
         wait = round(max(total - duration, 0.0), 1) if (total is not None and duration is not None) else None
         return {
-            "start": start,
+            "start": row["received"],
             "received_at": row["received"],
+            "mail_date": row["mail_date"],
             "quoted_at": row["quoted"],
             "seconds": total,
             "duration_seconds": duration,
@@ -1265,6 +1270,11 @@ class Store:
         у заявки с тремя пересчётами count был 3, медиана и максимум — по
         последней версии, а не по первой. Теперь берётся первый снимок КП —
         именно он отвечает на вопрос «за сколько сервис подготовил КП».
+
+        Отсчёт — от приёма письма сервисом (`created_at`), а не от заголовка
+        Date: у старого/пересланного письма Date даёт «ожидание» в дни, и
+        отчёт показывал 443 053 с вместо секунд. Заголовок Date остаётся
+        в карточке заявки как «письмо от».
 
         assignee ограничивает выборку так же, как очередь менеджера: иначе
         медиана на главной считалась по чужим заявкам.
@@ -1290,8 +1300,7 @@ class Store:
         durations: list[float] = []
         waits: list[float] = []
         for row in rows:
-            start = row["mail_date"] if _parse_dt(row["mail_date"] or "") else row["received"]
-            total = _seconds_between(start, row["quoted"])
+            total = _seconds_between(row["received"], row["quoted"])
             duration = (row["duration_ms"] / 1000) if row["duration_ms"] is not None else None
             if duration is not None:
                 durations.append(duration)

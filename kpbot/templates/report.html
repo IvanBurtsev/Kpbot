@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Отчёт пилота — {{ company or "kpbot" }}</title>
 <style>
   :root { --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --accent:#1d4ed8; }
@@ -22,19 +23,21 @@
   .num { text-align: right; white-space: nowrap; }
   .callout { margin-top: 18px; padding: 14px 16px; border-left: 4px solid var(--accent); background: #eff6ff; border-radius: 6px; }
   .foot { margin-top: 26px; color: var(--muted); font-size: 12px; }
-  @media print { body { background:#fff; padding:0; } .sheet { border:0; border-radius:0; padding: 0; } }
+  @media print { body { background:#fff; padding:0; } .sheet { border:0; border-radius:0; padding: 0; } .screen-only { display:none; } }
   @media (max-width: 760px) { .grid { grid-template-columns: repeat(2, 1fr); } body { padding: 12px; } .sheet { padding: 20px; } }
+  .screen-only { display:inline-block; margin-bottom: 14px; font-size: 13px; color: var(--accent); text-decoration: none; }
 </style>
 </head>
 <body>
 <div class="sheet">
+  <a class="screen-only" href="/ui">← в интерфейс</a>
   <h1>Отчёт пилота</h1>
   <div class="muted">{{ company or "Поставщик" }} · период: {{ days }} дней{% if period_note %} · {{ period_note }}{% endif %}</div>
   <div class="small muted">Сформирован {{ generated_at }}</div>
 
   <div class="grid">
     <div class="stat"><b>{{ data.rfqs }}</b><span>заявок обработано</span></div>
-    <div class="stat"><b>{{ data.auto_share|num_ru }}%</b><span>строк разобрано без человека</span></div>
+    <div class="stat"><b>{{ data.auto_share|num_ru }} %</b><span>строк разобрано без человека</span></div>
     <div class="stat"><b>{% if data.median_seconds is not none %}{{ data.median_seconds|num_ru }} с{% else %}—{% endif %}</b><span>медиана «письмо → КП»</span></div>
     <div class="stat"><b>{{ total_sum }} ₽</b><span>сумма подготовленных КП</span></div>
   </div>
@@ -56,7 +59,7 @@
     <tr><td>Заявок обработано</td><td class="num">{{ data.rfqs }}</td></tr>
     <tr><td>КП рассчитано</td><td class="num">{{ data.quotes }}</td></tr>
     <tr><td>Строк всего / автоматически</td><td class="num">{{ data.lines }} / {{ data.auto_lines }}</td></tr>
-    <tr><td>Доля автоматических строк</td><td class="num">{{ data.auto_share|num_ru }}%</td></tr>
+    <tr><td>Доля автоматических строк</td><td class="num">{{ data.auto_share|num_ru }} %</td></tr>
     <tr><td>Медиана подготовки КП</td><td class="num">{% if data.median_seconds is not none %}{{ data.median_seconds|num_ru }} с{% else %}—{% endif %}</td></tr>
     <tr><td>Медиана ожидания в очереди</td><td class="num">{% if data.median_wait_seconds is not none %}{{ data.median_wait_seconds|num_ru }} с{% else %}—{% endif %}</td></tr>
     <tr><td>Стоимость разбора (LLM)</td><td class="num">{{ llm_cost }} ₽</td></tr>
