@@ -2,7 +2,7 @@
 {% block title %}Заявки · kpbot{% endblock %}
 {% block content %}
 {% set labels = {"received": "принята", "parsed": "разобрана", "priced": "рассчитана",
-                 "draft_ready": "КП готово", "human_review": "нужна проверка",
+                 "draft_ready": "КП готово", "human_review": "на проверке",
                  "approved": "одобрена", "sent": "КП отправлено", "rejected": "отказ"} %}
 {# страницу «Заявки» рендерят и обработчики ошибок — без фильтров и пагинации #}
 {% set q = q|default("") %}
@@ -55,7 +55,7 @@
     <input type="search" name="q" value="{{ q or '' }}" placeholder="поиск: тема или отправитель" size="28">
     <select name="status">
       <option value="">все статусы</option>
-      <option value="issues" {% if status_filter == 'issues' %}selected{% endif %}>нужна проверка</option>
+      <option value="issues" {% if status_filter == 'issues' %}selected{% endif %}>есть строки для проверки</option>
       {% for key, label in labels.items() %}
       <option value="{{ key }}" {% if status_filter == key %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
@@ -101,7 +101,7 @@
         </td>
         <td data-label="Итого, ₽" class="num">{{ (r.total|rub) if r.total else "—" }}</td>
         <td data-label="Статус">
-          <span class="badge s-{{ r.status }}" title="нужна проверка → КП готово → одобрена → КП отправлено; отказ — если клиент отказался">{{ labels.get(r.status, r.status) }}</span>
+          <span class="badge s-{{ r.status }}" title="на проверке → КП готово → одобрена → КП отправлено; отказ — если клиент отказался">{{ labels.get(r.status, r.status) }}</span>
         </td>
       </tr>
       {% endfor %}

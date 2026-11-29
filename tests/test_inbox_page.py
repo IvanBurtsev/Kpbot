@@ -74,6 +74,21 @@ class InboxPageTest(unittest.TestCase):
 
     # ---------- поиск ----------
 
+    def test_status_filter_has_no_duplicate_labels(self) -> None:
+        page = self.client.get("/ui")
+        select = re.search(r'<select name="status">(.*?)</select>', page.text, re.S)
+        self.assertIsNotNone(select)
+        labels = re.findall(r"<option value=\"[^\"]*\"[^>]*>([^<]+)</option>", select.group(1))
+        self.assertGreater(len(labels), 3)
+        self.assertEqual(len(labels), len(set(labels)), labels)
+        self.assertEqual(labels.count("нужна проверка"), 0, "старый ярлык вернулся")
+
+    def test_inbox_rows_are_not_duplicated(self) -> None:
+        page = self.client.get("/ui")
+        ids = re.findall(r"/ui/rfq/([0-9a-f]{32})", page.text)
+        self.assertGreater(len(ids), 0)
+        self.assertEqual(len(ids), len(set(ids)), "одна заявка показана дважды")
+
     def test_search_ignores_cyrillic_case(self) -> None:
         for query in ("заявка", "ЗАЯВКА", "ЗаЯвКа"):
             page = self.client.get("/ui", params={"q": query})
