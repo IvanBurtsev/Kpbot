@@ -120,6 +120,8 @@ class ImapMailbox:
                 "unseen": unread,
                 "auth": self.auth_mode,
             }
+        except (OSError, imaplib.IMAP4.error) as exc:
+            raise MailError(f"связь с почтой прервалась: {exc}") from exc
         finally:
             self._safe_logout(client)
 
@@ -170,6 +172,8 @@ class ImapMailbox:
                 if raw:
                     messages.append((uid.decode(), raw))
             return messages
+        except (OSError, imaplib.IMAP4.error) as exc:
+            raise MailError(f"связь с почтой прервалась: {exc}") from exc
         finally:
             self._safe_logout(client)
 
@@ -197,6 +201,8 @@ class ImapMailbox:
             client.select(self.config.folder, readonly=False)
             for uid in uids:
                 client.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+        except (OSError, imaplib.IMAP4.error) as exc:
+            raise MailError(f"связь с почтой прервалась: {exc}") from exc
         finally:
             self._safe_logout(client)
 

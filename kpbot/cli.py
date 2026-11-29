@@ -404,6 +404,25 @@ def _poll_all_tenants(args: argparse.Namespace) -> int:
     return status
 
 
+def _mark_seen_quiet(mailbox, uids: list[str], what: str) -> bool:
+    """Пометка \\Seen не должна валить опрос: письма уже разобраны.
+
+    Обрыв на mark_seen раньше давал Traceback и exit 1 у таймера, хотя заявки
+    созданы. Повторный опрос безопасен: дубль отсекается по Message-ID.
+    """
+    if not uids:
+        return True
+    try:
+        mailbox.mark_seen(uids)
+        return True
+    except (MailError, OSError) as exc:
+        print(
+            f"не удалось отметить прочитанными ({what}): {exc} — "
+            "повторный опрос не создаст дубль (дедупликация по Message-ID)"
+        )
+        return False
+
+
 def _poll_mailbox(pipeline: Pipeline, mailbox: ImapMailbox, args: argparse.Namespace) -> int:
     try:
         info = mailbox.check()
@@ -420,6 +439,9 @@ def _poll_mailbox(pipeline: Pipeline, mailbox: ImapMailbox, args: argparse.Names
                 print("непрочитанных нет — проверяю последние письма в папке")
     except MailError as exc:
         print(f"почта недоступна: {exc}")
+        return 2
+    except OSError as exc:  # таймаут сокета, не обёрнутый в MailError
+        print(f"почта недоступна: связь прервалась: {exc}")
         return 2
 
     if not messages:
@@ -457,15 +479,15 @@ def _poll_mailbox(pipeline: Pipeline, mailbox: ImapMailbox, args: argparse.Names
               f"строк {result.lines} · в расчёте {result.matched} · итого {result.total} ₽")
 
     if settings.imap_mark_seen and processed:
-        mailbox.mark_seen(processed)
-        print(f"помечено прочитанными: {len(processed)}")
+        if _mark_seen_quiet(mailbox, processed, "обработанные"):
+            print(f"помечено прочитанными: {len(processed)}")
 
     if skipped:
         _log_skipped(skipped, pipeline.out_dir())
         print(f"не заявки: {len(skipped)} — записаны в {pipeline.out_dir() / 'skipped.jsonl'}")
         if settings.imap_mark_seen and settings.imap_mark_skipped:
-            mailbox.mark_seen([item["uid"] for item in skipped])
-            print("не заявки помечены прочитанными, чтобы не разбирать их повторно")
+            if _mark_seen_quiet(mailbox, [item["uid"] for item in skipped], "не заявки"):
+                print("не заявки помечены прочитанными, чтобы не разбирать их повторно")
 
     status = 0
     if failed:
