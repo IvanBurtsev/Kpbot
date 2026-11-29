@@ -38,6 +38,7 @@
     </tbody>
   </table>
 
+  {% if not blocked %}
   <div class="cabinet-totals">
     {% if prices_include_vat %}
     <div><span class="muted">Сумма с НДС по товарам</span> <b>{{ (subtotal + vat - delivery_vat)|rub }} ₽</b></div>
@@ -58,6 +59,7 @@
     <button class="primary" type="submit">Отправить заявку поставщику</button>
     <span class="muted small">Заявка попадёт в очередь поставщика; менеджер подтвердит и выставит документы.</span>
   </form>
+  {% endif %}
   {% else %}
   <p class="empty">Корзина пуста. <a href="/cabinet/catalog">Перейти в каталог</a>.</p>
   {% endif %}

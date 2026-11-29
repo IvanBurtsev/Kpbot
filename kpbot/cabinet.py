@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import secrets
@@ -458,6 +459,14 @@ def reset_form(request: Request, t: str = "", c: str = "", error: str = ""):
 @router.post("/reset")
 async def reset_password(request: Request):
     form = await request.form()
+    # CSRF проверяется как на любом POST: без токена сторонняя страница могла
+    # отправить форму на смену пароля от имени того, кто открыл ссылку из письма.
+    if not _check_csrf(request, form):
+        return _page(
+            request, "cabinet/reset.html", code=403, user=None, company=None,
+            token="", tenant_code="",
+            error="запрос пришёл не с формы кабинета — откройте ссылку из письма заново",
+        )
     token = str(form.get("token", ""))[:200]
     code = str(form.get("tenant", "")).strip()[:64]
     path, tenant_code = _cabinet_db_for_code(code)
@@ -698,25 +707,41 @@ def _cart_context(request: Request, user: dict, company: dict) -> dict:
 
     # Корзина считает те же деньги, что и заказ/КП: при ценах «с НДС» нельзя
     # начислять НДС повторно, а доставка должна быть видна до оформления.
-    lines = [
-        RfqLine(
-            idx=index, raw_text=f"{row['name']} — {row['qty']} {row['unit']}",
-            qty=Decimal(str(row["qty"])), unit=row["unit"],
-            matched_sku=row["sku"], match_score=1.0, matched_name=row["name"],
-            status=LineStatus.OK,
-        )
-        for index, row in enumerate(rows, start=1)
-    ]
-    catalogue = {
-        row["sku"]: PriceItem(
-            sku=row["sku"], name=row["name"], unit=row["unit"], price=row["price"],
-            vat_rate=row.get("vat_rate"),
-        )
-        for row in rows
-    }
-    quote = price_quote(lines, catalogue, **calc_settings(supplier, settings).as_kwargs())
+    blocked = ""
+    try:
+        lines = [
+            RfqLine(
+                idx=index, raw_text=f"{row['name']} — {row['qty']} {row['unit']}",
+                qty=Decimal(str(row["qty"])), unit=row["unit"],
+                matched_sku=row["sku"], match_score=1.0, matched_name=row["name"],
+                status=LineStatus.OK,
+            )
+            for index, row in enumerate(rows, start=1)
+        ]
+        catalogue = {
+            row["sku"]: PriceItem(
+                sku=row["sku"], name=row["name"], unit=row["unit"], price=row["price"],
+                vat_rate=row.get("vat_rate"),
+            )
+            for row in rows
+        }
+        quote = price_quote(lines, catalogue, **calc_settings(supplier, settings).as_kwargs())
+    except (ValidationError, ValueError, InvalidOperation, ArithmeticError) as exc:
+        # Неверная цена или количество в данных поставщика: проверка цены живёт
+        # в PriceItem и срабатывает ещё до расчёта. Раньше это была пустая
+        # страница 500 на штатном действии «открыть корзину» — человек должен
+        # увидеть, что позиция не считается, и убрать её.
+        log.warning("корзина: расчёт не удался: %s", exc)
+        return {
+            "rows": rows,
+            "blocked": (
+                "одна из позиций не рассчитывается — цена или количество заданы неверно. "
+                "Уберите её из корзины и сообщите поставщику."
+            ),
+        }
     return {
         "rows": rows,
+        "blocked": blocked,
         "subtotal": quote.subtotal,
         "vat": quote.vat,
         "delivery": quote.delivery,
@@ -735,7 +760,7 @@ def cart(request: Request, flash: str = "", error: str = ""):
     context = _cart_context(request, user, company)
     return _page(
         request, "cabinet/cart.html", user=user, company=company,
-        flash=flash[:200], error=error[:300], **context,
+        flash=flash[:200], error=(context.get("blocked") or error)[:300], **context,
     )
 
 
@@ -1162,33 +1187,9 @@ DOC_TITLES = {
 }
 
 
-def _doc_pdf_fresh(pdf_path: Path, order: dict) -> bool:
-    """PDF уже собран из этого снимка заказа и текущего шаблона.
-
-    Печать headless-браузером на каждый просмотр документа — это процесс на
-    десятки мегабайт и до 45 секунд; авторизованный клиент мог дергать свой
-    счёт сколько угодно и загрузить сервер. Снимок заказа и шаблон неизменны —
-    можно отдать готовый файл. Изменение заказа (updated_at) или шаблона
-    делает кэш недействительным.
-    """
-    try:
-        pdf_stat = pdf_path.stat()
-    except OSError:
-        return False
-    if pdf_stat.st_size <= 1024:
-        return False
-    template = Path(settings.templates_dir) / "cabinet" / "doc.html"
-    try:
-        template_ts = template.stat().st_mtime
-    except OSError:
-        template_ts = 0.0
-    try:
-        updated_ts = datetime.fromisoformat(
-            str(order.get("updated_at") or "").replace("Z", "+00:00")
-        ).timestamp()
-    except ValueError:
-        updated_ts = 0.0
-    return pdf_stat.st_mtime >= max(template_ts, updated_ts)
+def _doc_pdf_path(html_path: Path, digest: str) -> Path:
+    """Имя PDF зависит от содержимого документа, а не от времени файла."""
+    return html_path.with_name(f"{html_path.stem}-{digest}.pdf")
 
 
 @router.get("/orders/{order_id}/doc/{kind}")
@@ -1319,13 +1320,24 @@ def order_doc(request: Request, order_id: str, kind: str):
     )
     html_path = tenant_out_dir(settings, supplier_store().db_path) / f"cabinet-{order_id}-{kind}.html"
     html_path.parent.mkdir(parents=True, exist_ok=True)
-    pdf_path = html_path.with_suffix(".pdf")
-    if _doc_pdf_fresh(pdf_path, order):
+    # Кэш PDF — по содержимому документа. Раньше свежесть определялась временем
+    # файла и `order.updated_at`: правка реквизитов поставщика (название, ИНН,
+    # расчётный счёт) или покупателя не меняла заказ, и клиент получал счёт,
+    # УПД и КП со старыми реквизитами. Печать headless-браузером — процесс на
+    # десятки мегабайт, поэтому готовый файл всё равно переиспользуется, но
+    # только для ровно того же содержимого.
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]
+    html_path.write_text(body, encoding="utf-8")
+    pdf_path = _doc_pdf_path(html_path, digest)
+    if pdf_path.exists() and pdf_path.stat().st_size > 1024:
         return Response(content=pdf_path.read_bytes(), media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{kind}-{order_id[:8]}.pdf"'})
-    html_path.write_text(body, encoding="utf-8")
     ok, _reason = html_to_pdf(html_path, pdf_path) if settings.pdf_enabled else (False, "off")
     if ok and pdf_path.exists():
+        for stale in html_path.parent.glob(f"{html_path.stem}-*.pdf"):
+            if stale != pdf_path:
+                # Прошлые версии этого документа больше не нужны: их место на диске.
+                stale.unlink(missing_ok=True)
         return Response(content=pdf_path.read_bytes(), media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{kind}-{order_id[:8]}.pdf"'})
     return HTMLResponse(body, headers={"Content-Disposition": f'inline; filename="{kind}-{order_id[:8]}.html"'})

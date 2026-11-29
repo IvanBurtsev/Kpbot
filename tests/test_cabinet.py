@@ -39,6 +39,14 @@ def make_company(admin: bool = True):
     return cabinet, company, user, password
 
 
+def _reset_csrf(client, token: str) -> str:
+    """CSRF-токен формы сброса: с раунда 2 POST /cabinet/reset без него отклоняется."""
+    page = client.get(f"/cabinet/reset?t={token}")
+    marker = 'name="csrf_token" value="'
+    start = page.text.index(marker) + len(marker)
+    return page.text[start : page.text.index('"', start)]
+
+
 class CabinetBase(unittest.TestCase):
     def setUp(self) -> None:
         self.cabinet, self.company, self.user, self.password = make_company()
@@ -238,9 +246,11 @@ class PasswordResetTest(CabinetBase):
         self.assertEqual(page.status_code, 200)
         self.assertIn("Новый пароль", page.text)
 
+        csrf = _reset_csrf(self.client, token)
         response = self.client.post(
             "/cabinet/reset",
-            data={"token": token, "new": "reset-pass-1", "repeat": "reset-pass-1"},
+            data={"csrf_token": csrf, "token": token, "new": "reset-pass-1",
+                  "repeat": "reset-pass-1"},
         )
         self.assertEqual(response.status_code, 303)
 
@@ -258,9 +268,11 @@ class PasswordResetTest(CabinetBase):
         token = self.cabinet.create_password_reset(self.user["id"])
         self.assertIsNotNone(self.cabinet.consume_password_reset(token))
         self.assertIsNone(self.cabinet.consume_password_reset(token))
+        csrf = _reset_csrf(self.client, token)
         reused = self.client.post(
             "/cabinet/reset",
-            data={"token": token, "new": "reset-pass-1", "repeat": "reset-pass-1"},
+            data={"csrf_token": csrf, "token": token, "new": "reset-pass-1",
+                  "repeat": "reset-pass-1"},
         )
         self.assertEqual(reused.status_code, 400)
         self.assertIn("недействительна", reused.text)
@@ -281,8 +293,10 @@ class PasswordResetTest(CabinetBase):
 
     def test_short_password_is_rejected(self) -> None:
         token = self.cabinet.create_password_reset(self.user["id"])
+        csrf = _reset_csrf(self.client, token)
         response = self.client.post(
-            "/cabinet/reset", data={"token": token, "new": "short", "repeat": "short"}
+            "/cabinet/reset",
+            data={"csrf_token": csrf, "token": token, "new": "short", "repeat": "short"},
         )
         self.assertEqual(response.status_code, 400)
         self.assertIn("короче", response.text)

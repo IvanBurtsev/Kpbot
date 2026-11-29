@@ -338,9 +338,13 @@ class CabinetRegressionTest(unittest.TestCase):
         fresh = TestClient(self.app, follow_redirects=False)
         page = fresh.get(f"/cabinet/reset?t={token}&c={self.tenant['id']}")
         self.assertEqual(page.status_code, 200, "ссылка сброса не открылась без куки")
+        # с раунда 2 форма сброса требует CSRF-токен
+        marker = 'name="csrf_token" value="'
+        start = page.text.index(marker) + len(marker)
+        csrf = page.text[start : page.text.index('"', start)]
         response = fresh.post(
             "/cabinet/reset",
-            data={"token": token, "tenant": self.tenant["id"],
+            data={"csrf_token": csrf, "token": token, "tenant": self.tenant["id"],
                   "new": "newpassword9", "repeat": "newpassword9"},
         )
         self.assertEqual(response.status_code, 303)

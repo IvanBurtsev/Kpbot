@@ -512,11 +512,27 @@ class CabinetStore:
     # ---------- персональные цены и кратность ----------
 
     def set_price(self, company_id: str, sku: str, price: object) -> None:
+        """Персональная цена: пустая, отрицательная и «не число» не сохраняются.
+
+        Раньше в таблицу попадало что угодно, а корзина клиента считала сумму этим
+        значением и падала страницей 500 — то есть ошибка поставщика выключала
+        покупателю оформление заказа.
+        """
+        value_in = str(price if price is not None else "").strip()
+        try:
+            amount = Decimal(value_in)
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError(f"цена «{value_in[:20]}» — не число") from exc
+        if not amount.is_finite():
+            raise ValueError(f"цена «{value_in[:20]}» — не конечное число")
+        if amount < 0:
+            raise ValueError(f"цена {amount} не может быть отрицательной")
+        value = format(amount.normalize(), "f")
         with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT INTO cabinet_prices(company_id, sku, price) VALUES (?, ?, ?)"
                 " ON CONFLICT(company_id, sku) DO UPDATE SET price = excluded.price",
-                (company_id, sku, _number(price)),
+                (company_id, sku, value),
             )
 
     def price_map(self, company_id: str) -> dict[str, str]:

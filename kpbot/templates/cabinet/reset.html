@@ -7,6 +7,7 @@
   {% if token %}
   <p class="muted small">Придумайте новый пароль. После сохранения все старые сеансы завершатся.</p>
   <form method="post" action="/cabinet/reset" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="token" value="{{ token }}">
     <input type="hidden" name="tenant" value="{{ tenant_code or '' }}">
     <label>Новый пароль (не короче 8 символов)
