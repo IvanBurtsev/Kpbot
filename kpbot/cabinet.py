@@ -280,7 +280,7 @@ async def login(request: Request):
         return _page(request, "cabinet/login.html", code=429,
                      error="слишком много попыток, подождите минуту", user=None, company=None,
                      tenant_code="", tenant_name="")
-    if not same_origin(request, settings.public_base_url):
+    if not same_origin(request, settings.public_base_url, allow_opaque=True):
         return _page(request, "cabinet/login.html", code=403,
                      error="запрос пришёл с другого сайта", user=None, company=None,
                      tenant_code="", tenant_name="")
@@ -393,7 +393,7 @@ def forgot_form(request: Request, flash: str = "", error: str = "", t: str = "")
 @router.post("/forgot")
 async def forgot(request: Request):
     """Запрос ссылки сброса. Ответ одинаковый: адрес не подтверждаем."""
-    if not same_origin(request, settings.public_base_url):
+    if not same_origin(request, settings.public_base_url, allow_opaque=True):
         return _page(
             request, "cabinet/forgot.html", code=403, user=None, company=None,
             error="запрос пришёл с другого сайта",
@@ -1206,6 +1206,13 @@ def order_doc(request: Request, order_id: str, kind: str):
     if kind not in DOC_TITLES:
         # Опечатка в адресе не должна молча выдавать счёт вместо УПД.
         return PlainTextResponse("документ не найден", status_code=404)
+    # Счёт и УПД — финансовые документы: закупщик (client_manager) работает
+    # с каталогом и заказами, но не с деньгами компании. Раньше он открывал
+    # счёт по прямой ссылке, хотя акт сверки ему уже был закрыт.
+    if kind in ("invoice", "upd") and user["role"] != "client_admin":
+        return PlainTextResponse(
+            "счёт и УПД доступны администратору компании", status_code=403
+        )
     seller = _seller()
     supplier = supplier_store()
     units = {item.sku: item.unit for item in supplier.price_items()}
@@ -1294,6 +1301,22 @@ def order_doc(request: Request, order_id: str, kind: str):
             if values[1]
         ]
     else:
+        # Заказ без снимка КП (старые данные или заказ, созданный напрямую).
+        # Строкам нужны те же поля, что и в снимке: без vat_rate/net шаблон
+        # падал с UndefinedError и счёт/УПД отдавали 500.
+        lines = []
+        for line in order["lines"]:
+            amount = _fmt(line.get("amount"))
+            net = amount
+            vat = (net * rate).quantize(Decimal("0.01")) if rate else Decimal("0")
+            lines.append({
+                **line,
+                "unit": line.get("unit") or units.get(line.get("sku", ""), ""),
+                "net": net,
+                "vat": vat,
+                "gross": net + vat,
+                "vat_rate": rate,
+            })
         net_total = sum((_fmt(line["amount"]) for line in order["lines"]), Decimal(0))
         total = _fmt(order["total"])
         vat_total = total - net_total
