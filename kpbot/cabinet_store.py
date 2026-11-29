@@ -690,15 +690,19 @@ class CabinetStore:
             result.append(item)
         return result
 
-    def all_orders(self, limit: int = 200) -> list[dict]:
-        """Заказы всех компаний — для админки поставщика."""
+    def all_orders(self, limit: int = 200, offset: int = 0) -> list[dict]:
+        """Заказы всех компаний — для админки поставщика и выгрузки в 1С.
+
+        `offset` нужен выгрузке: без страниц 1С получала только 200 последних
+        заказов и о более старых не узнавала никак.
+        """
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT o.*, c.name AS company_name,"
                 " (SELECT COUNT(*) FROM cabinet_order_lines l WHERE l.order_id = o.id) AS line_count"
                 " FROM cabinet_orders o JOIN cabinet_companies c ON c.id = o.company_id"
-                " ORDER BY o.created_at DESC LIMIT ?",
-                (max(1, min(int(limit), 500)),),
+                " ORDER BY o.created_at DESC, o.id DESC LIMIT ? OFFSET ?",
+                (max(1, min(int(limit), 500)), max(0, int(offset))),
             ).fetchall()
         result = []
         for row in rows:
@@ -706,6 +710,11 @@ class CabinetStore:
             item["status_label"] = ORDER_STATUS_LABELS.get(item["status"], item["status"])
             result.append(item)
         return result
+
+    def orders_count(self) -> int:
+        """Сколько заказов всего: без этого клиент выгрузки не знает о страницах."""
+        with closing(self._connect()) as conn:
+            return int(conn.execute("SELECT COUNT(*) AS c FROM cabinet_orders").fetchone()["c"])
 
     def orders_between(
         self, company_id: str, start: str, end: str, *, limit: int = 20_000

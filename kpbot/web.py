@@ -636,13 +636,16 @@ async def ui_http_error(request: Request, exc: StarletteHTTPException):
 
 
 @app.exception_handler(Exception)
-async def unhandled_error(request: Request, exc: Exception) -> HTMLResponse:
-    """Одна понятная страница на любую необработанную ошибку.
+async def unhandled_error(request: Request, exc: Exception):
+    """Одна понятная страница на любую необработанную ошибку — и JSON в API.
 
     Раньше браузер получал голое «Internal Server Error» без единой зацепки:
     трассировка была в журнале, а связать её с действием человека было нечем.
     Теперь на странице и в журнале один и тот же номер запроса, а трассировка
     остаётся только в журнале — наружу её не отдаём.
+
+    В API — JSON: интеграция (1С, скрипт клиента) разбирает ответ как JSON и на
+    HTML-странице падала на разборе тела, не понимая, повторить запрос или нет.
     """
     request_id = (
         request.scope.get("kpbot_request_id")
@@ -653,6 +656,20 @@ async def unhandled_error(request: Request, exc: Exception) -> HTMLResponse:
         "необработанная ошибка (%s) %s %s", request_id, request.method, request.url.path,
         exc_info=exc,
     )
+    if is_api_request(request):
+        return JSONResponse(
+            {
+                "detail": "внутренняя ошибка сервера",
+                "error": "внутренняя ошибка сервера",
+                "request_id": request_id,
+            },
+            status_code=500,
+            headers={
+                "X-Request-ID": request_id,
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
     body = f"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1188,6 +1205,15 @@ async def ui_prices_upload(request: Request):
 
 
 # ---------- админка ----------
+
+
+def is_api_request(request: Request) -> bool:
+    """Запрос API: ответы — JSON, а не страницы.
+
+    Покрыты оба входа: `/api/v1/*` для клиентов и `/cabinet/api/1c/*` для 1С.
+    """
+    path = request.url.path
+    return path.startswith("/api") or "/api/" in path
 
 
 def admin_only(request: Request):

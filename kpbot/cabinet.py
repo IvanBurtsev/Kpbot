@@ -1439,13 +1439,32 @@ def _api_tenant_path(request: Request) -> Path | None:
     return Path(tenant["db_path"]) if tenant else None
 
 
+def _api_error(status_code: int, message: str) -> JSONResponse:
+    """Ошибка API — JSON, как и успешный ответ.
+
+    Раньше 401 и 404 отдавались голым текстом («unauthorized», «tenant not
+    found»): интеграция, разбирающая ответ как JSON, падала на разборе ошибки
+    вместо того, чтобы прочитать причину.
+    """
+    return JSONResponse({"ok": False, "error": message}, status_code=status_code)
+
+
+def _api_int(value: str, default: int, low: int, high: int) -> int:
+    """Целое из адреса в диапазоне; мусор — значения по умолчанию, без 500."""
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(number, high))
+
+
 @router.get("/api/1c/stock")
 def api_stock(request: Request):
     if not _api_allowed(request):
-        return PlainTextResponse("unauthorized", status_code=401)
+        return _api_error(401, "нужен ключ API")
     path = _api_tenant_path(request)
     if path is None:
-        return PlainTextResponse("tenant not found", status_code=404)
+        return _api_error(404, "клиент не найден")
     stock = Store(path).stock_map()
     return JSONResponse([{"sku": sku, **row} for sku, row in stock.items()])
 
@@ -1453,34 +1472,52 @@ def api_stock(request: Request):
 @router.get("/api/1c/prices")
 def api_prices(request: Request):
     if not _api_allowed(request):
-        return PlainTextResponse("unauthorized", status_code=401)
+        return _api_error(401, "нужен ключ API")
     path = _api_tenant_path(request)
     if path is None:
-        return PlainTextResponse("tenant not found", status_code=404)
+        return _api_error(404, "клиент не найден")
     items = Store(path).price_items()
     return JSONResponse([{"sku": i.sku, "name": i.name, "unit": i.unit, "price": str(i.price)} for i in items])
 
 
 @router.get("/api/1c/orders")
-def api_orders(request: Request):
+def api_orders(request: Request, limit: str = "", offset: str = ""):
+    """Заказы страницами: без страниц 1С видела только 200 последних.
+
+    Ответ остаётся массивом (так его читает 1С), а сколько всего заказов и есть
+    ли следующая страница — в заголовках `X-Total-Count` и `X-Has-More`.
+    По умолчанию — те же 200, что и раньше, но теперь обрезка видна.
+    """
     if not _api_allowed(request):
-        return PlainTextResponse("unauthorized", status_code=401)
+        return _api_error(401, "нужен ключ API")
     path = _api_tenant_path(request)
     if path is None:
-        return PlainTextResponse("tenant not found", status_code=404)
+        return _api_error(404, "клиент не найден")
     cabinet = CabinetStore(path)
     cabinet.init_schema()
-    return JSONResponse([
-        {"id": order["id"], "number": order["number"], "company": order["company_name"],
-         "status": order["status"], "total": order["total"], "created_at": order["created_at"]}
-        for order in cabinet.all_orders()
-    ])
+    size = _api_int(limit, 200, 1, 500)
+    start = _api_int(offset, 0, 0, 1_000_000)
+    orders = cabinet.all_orders(limit=size, offset=start)
+    total = cabinet.orders_count()
+    return JSONResponse(
+        [
+            {"id": order["id"], "number": order["number"], "company": order["company_name"],
+             "status": order["status"], "total": order["total"], "created_at": order["created_at"]}
+            for order in orders
+        ],
+        headers={
+            "X-Total-Count": str(total),
+            "X-Limit": str(size),
+            "X-Offset": str(start),
+            "X-Has-More": "true" if start + len(orders) < total else "false",
+        },
+    )
 
 
 @router.post("/api/1c/orders/{order_id}/status")
 async def api_order_status(request: Request, order_id: str):
     if not _api_allowed(request):
-        return PlainTextResponse("unauthorized", status_code=401)
+        return _api_error(401, "нужен ключ API")
     new_status = ""
     if "application/json" in request.headers.get("content-type", ""):
         try:
@@ -1495,7 +1532,7 @@ async def api_order_status(request: Request, order_id: str):
         return JSONResponse({"ok": False, "error": "неизвестный статус"}, status_code=422)
     path = _api_tenant_path(request)
     if path is None:
-        return PlainTextResponse("tenant not found", status_code=404)
+        return _api_error(404, "клиент не найден")
     cabinet = CabinetStore(path)
     cabinet.init_schema()
     order = cabinet.order(order_id)
@@ -1524,7 +1561,7 @@ async def api_order_status(request: Request, order_id: str):
 @router.post("/api/1c/settlements")
 async def api_settlements(request: Request):
     if not _api_allowed(request):
-        return PlainTextResponse("unauthorized", status_code=401)
+        return _api_error(401, "нужен ключ API")
     try:
         payload = await request.json()
     except Exception:  # noqa: BLE001
@@ -1534,7 +1571,7 @@ async def api_settlements(request: Request):
         return JSONResponse({"ok": False, "error": "нужен company_id"}, status_code=422)
     path = _api_tenant_path(request)
     if path is None:
-        return PlainTextResponse("tenant not found", status_code=404)
+        return _api_error(404, "клиент не найден")
     store = CabinetStore(path)
     store.init_schema()
     if store.company(company_id) is None:
