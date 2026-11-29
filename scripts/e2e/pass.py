@@ -354,6 +354,27 @@ class CDP:
                 if "error" in message:
                     raise WSError(f"{method}: {message['error']}")
                 return message.get("result", {})
+            # window.confirm из app.js блокирует страницу до ответа.
+            # В headless диалог никто не закроет — принимаем его сами.
+            if message.get("method") == "Page.javascriptDialogOpening":
+                self._accept_dialog()
+                continue
+            self.events.append(message)
+
+    def _accept_dialog(self) -> None:
+        self._id += 1
+        message_id = self._id
+        self.ws.send_text(json.dumps({
+            "id": message_id,
+            "method": "Page.handleJavaScriptDialog",
+            "params": {"accept": True},
+        }))
+        while True:
+            message = json.loads(self.ws.recv_text())
+            if message.get("id") == message_id:
+                return
+            if message.get("method") == "Page.javascriptDialogOpening":
+                break  # следующий диалог закроет внешний цикл
             self.events.append(message)
 
     def evaluate(self, expression: str):
@@ -570,6 +591,48 @@ class BrowserPage:
 
     def evaluate(self, expression: str):
         return self.cdp.evaluate(expression)
+
+    def wait_for(self, expression: str, timeout: float = 15.0, poll: float = 0.15) -> bool:
+        """Ждёт, пока выражение станет истинным (для переходов после POST)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if self.evaluate(expression):
+                    return True
+            except WSError:
+                pass
+            time.sleep(poll)
+        return False
+
+    def upload(self, selector: str, file_path: Path) -> bool:
+        """Выбирает файл в input[type=file] через CDP (как человек в диалоге)."""
+        document = self.cdp.call("DOM.getDocument", {"depth": 1})
+        node = self.cdp.call(
+            "DOM.querySelector",
+            {"nodeId": document["root"]["nodeId"], "selector": selector},
+        )
+        node_id = node.get("nodeId")
+        if not node_id:
+            return False
+        self.cdp.call(
+            "DOM.setFileInputFiles",
+            {"files": [str(file_path)], "nodeId": node_id},
+        )
+        return True
+
+    def click_submit(self, form_action: str) -> bool:
+        """Нажимает кнопку отправки в форме с указанным action."""
+        expression = f"""
+        (function() {{
+          const form = document.querySelector('form[action="{form_action}"]');
+          if (!form) return false;
+          const button = form.querySelector('button[type="submit"]') || form.querySelector('button');
+          if (!button) {{ form.submit(); return true; }}
+          button.click();
+          return true;
+        }})()
+        """
+        return bool(self.evaluate(expression))
 
     def screenshot(self, target: Path) -> bool:
         try:
@@ -826,7 +889,11 @@ class Runner:
             cdp = CDP(chrome.ws_url, timeout=self.args.timeout)
             page = BrowserPage(cdp, self.base)
             page.setup()
-            self._run_roles(page)
+            scenario = getattr(self.args, "scenario", "matrix")
+            if scenario in ("matrix", "all"):
+                self._run_roles(page)
+            if scenario in ("demo", "all"):
+                self._run_demo(page)
         except Exception as exc:  # noqa: BLE001
             self.infrastructure_error = f"{type(exc).__name__}: {exc}"
             print(f"[fail] инфраструктура харнесса: {self.infrastructure_error}")
@@ -1025,6 +1092,36 @@ class Runner:
             detail += " · " + "; ".join(cell.problems[:3])
         print(f"{mark} {ROLE_LABELS.get(role, role):22} {width:>4}px {path:42} {detail}")
 
+    def _run_demo(self, page: BrowserPage) -> None:
+        """Путь демо: одно письмо, карточка, КП, одобрение, отказ."""
+        creds = self.credentials_for("admin")
+        if creds is None:
+            cell = CellResult(role="scenario", page="demo-login", path="", width=0)
+            cell.skipped = "нет логина/пароля администратора"
+            self.cells.append(cell)
+            return
+        page.cdp.call("Network.clearBrowserCookies")
+        login = page.login("ui", *creds)
+        if not login.get("ok"):
+            cell = CellResult(role="scenario", page="demo-login", path="", width=0)
+            cell.fail(f"вход не выполнен: {login.get('detail')}")
+            self.cells.append(cell)
+            print(f"[fail] сценарий демо: вход — {login.get('detail')}")
+            return
+        scenario = DemoScenario(page, self.shots_dir, self.base)
+        try:
+            results = scenario.run()
+        except Exception as exc:  # noqa: BLE001 - провал шага не должен терять отчёт
+            cell = CellResult(role="scenario", page="demo-abort", path="", width=0)
+            cell.fail(f"{type(exc).__name__}: {exc}")
+            scenario.results.append(cell)
+            results = scenario.results
+        for cell in results:
+            self.cells.append(cell)
+            mark = "[ ok ]" if cell.ok else "[fail]"
+            detail = "; ".join(cell.problems[:3])
+            print(f"{mark} {'сценарий':22} {cell.page:34} {cell.status or '—'} {detail}")
+
     # -- отчёт ------------------------------------------------------------
     def _finish(self) -> int:
         checked = [cell for cell in self.cells if not cell.skipped]
@@ -1074,6 +1171,221 @@ class Runner:
         return 1 if failed else 0
 
 
+class DemoScenario:
+    """Демонстрационный путь: письмо → заявка → карточка → КП → одобрение.
+
+    Проверяет не отдельные экраны, а переходы между ними: загрузку файла через
+    настоящий input[type=file], пересчёт строки, одобрение, честно выключенную
+    отправку и отказ. Данные меняются только на стенде-копии.
+    """
+
+    def __init__(self, page: BrowserPage, out_dir: Path, base: str) -> None:
+        self.page = page
+        self.out_dir = out_dir
+        self.base = base
+        self.results: list[CellResult] = []
+
+    # -- проверки ---------------------------------------------------------
+    def _cell(self, name: str, path: str) -> CellResult:
+        cell = CellResult(role="scenario", page=name, path=path, width=WIDTHS["desktop"], expected=200)
+        self.results.append(cell)
+        return cell
+
+    def _shot(self, cell: CellResult, name: str) -> None:
+        target = self.out_dir / f"demo-{name}.png"
+        if self.page.screenshot(target):
+            cell.screenshot = (
+                str(target.relative_to(ROOT)) if target.is_relative_to(ROOT) else str(target)
+            )
+
+    def _text(self) -> str:
+        return self.page.evaluate("document.body ? document.body.innerText : ''") or ""
+
+    def _fail(self, cell: CellResult, problem: str) -> None:
+        cell.ok = False
+        cell.problems.append(problem)
+        cell.final_path = str(self.page.evaluate("location.pathname") or "")
+
+    def _wait_path(self, prefix: str, timeout: float = 20.0) -> bool:
+        expression = f"location.pathname.startsWith({json.dumps(prefix)})"
+        return self.page.wait_for(expression, timeout=timeout)
+
+    def _letter(self, name: str, body: str) -> Path:
+        """Своё письмо на каждый прогон: чужой Message-ID даёт дубль."""
+        import uuid
+
+        token = uuid.uuid4().hex[:10]
+        path = self.out_dir / f"{name}-{token}.eml"
+        path.write_text(
+            "From: scenario@example.ru\n"
+            "To: sales@example.ru\n"
+            f"Subject: Сценарий {name} {token}\n"
+            f"Message-ID: <scenario-{name}-{token}@example.ru>\n"
+            "MIME-Version: 1.0\n"
+            'Content-Type: text/plain; charset="utf-8"\n'
+            "Content-Transfer-Encoding: 8bit\n\n"
+            f"{body}\n",
+            encoding="utf-8",
+        )
+        return path
+
+    # -- сценарий ---------------------------------------------------------
+    def run(self) -> list[CellResult]:
+        letter = self._letter(
+            "clean", "Уголок 50х50 — 10 шт\nКабель ВВГнг 3х2,5 — 5 м"
+        )
+        second = self._letter("second", "Труба ППР 25 — 3 м")
+        wrong = self.out_dir / "not-a-letter.png"
+        wrong.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+
+        # 1. Очередь и загрузка настоящего письма.
+        cell = self._cell("demo-01-upload", "/ui")
+        self.page.goto("/ui")
+        if not self.page.upload('input[type="file"]', letter):
+            self._fail(cell, "не найден input[type=file]")
+            return self.results
+        if not self.page.click_submit("/ui/upload"):
+            self._fail(cell, "не найдена форма загрузки письма")
+            return self.results
+        if not self._wait_path("/ui/rfq/"):
+            self._fail(cell, "после загрузки не открылась карточка заявки")
+            self._shot(cell, "01-upload")
+            return self.results
+        rfq_id = str(self.page.evaluate("location.pathname") or "").rsplit("/", 1)[-1]
+        text = self._text()
+        if "Расчёт" not in text:
+            self._fail(cell, "в карточке нет расчёта")
+        if "Письмо клиента" not in text:
+            self._fail(cell, "в карточке нет текста письма")
+        self._shot(cell, "01-upload")
+
+        # 2. Повторная загрузка того же письма не создаёт вторую заявку.
+        cell = self._cell("demo-02-duplicate", "/ui")
+        self.page.goto("/ui")
+        self.page.upload('input[type="file"]', letter)
+        self.page.click_submit("/ui/upload")
+        self._wait_path(f"/ui/rfq/{rfq_id}")
+        duplicate_text = self._text()
+        if "письмо уже было обработано" not in duplicate_text:
+            self._fail(cell, "повтор не сказал «письмо уже было обработано»")
+        self._shot(cell, "02-duplicate")
+
+        # 3. Не тот тип файла — понятная ошибка, а не молчание.
+        cell = self._cell("demo-03-wrong-type", "/ui")
+        self.page.goto("/ui")
+        self.page.upload('input[type="file"]', wrong)
+        self.page.click_submit("/ui/upload")
+        self.page.wait_for("document.body && document.body.innerText.includes('поддерживаются только')", 10)
+        wrong_text = self._text()
+        if "поддерживаются только .eml и .txt" not in wrong_text:
+            self._fail(cell, "на чужой тип файла нет понятного сообщения")
+        cell.status = 400 if "выберите файл" in wrong_text or "только .eml" in wrong_text else 200
+        self._shot(cell, "03-wrong-type")
+
+        # 4. Правка количества и пересчёт.
+        cell = self._cell("demo-04-edit-line", f"/ui/rfq/{rfq_id}")
+        self.page.goto(f"/ui/rfq/{rfq_id}")
+        before = self.page.evaluate(
+            "document.querySelector('.totals .grand dd')?.innerText || ''"
+        )
+        changed = self.page.evaluate(
+            """
+            (function(){
+              const form = document.querySelector('form[action$="/lines/1/update"]');
+              if (!form) return false;
+              const qty = form.querySelector('input[name="qty"]');
+              if (!qty) return false;
+              qty.value = "12";
+              const button = form.querySelector('button[type="submit"]');
+              if (button) button.click(); else form.submit();
+              return true;
+            })()
+            """
+        )
+        if not changed:
+            self._fail(cell, "не найдена форма количества строки 1")
+        else:
+            self.page.wait_for(
+                "document.body && document.body.innerText.includes('строки сохранены')", 15
+            )
+            after = self.page.evaluate(
+                "document.querySelector('.totals .grand dd')?.innerText || ''"
+            )
+            if "строки сохранены" not in self._text():
+                self._fail(cell, "после сохранения строки нет подтверждения")
+            if before and after and before == after:
+                self._fail(cell, f"сумма не пересчиталась ({before} → {after})")
+        self._shot(cell, "04-edit-line")
+
+        # 5. Одобрение: письмо без человека не уходит, но ответ готовится.
+        cell = self._cell("demo-05-approve", f"/ui/rfq/{rfq_id}")
+        self.page.goto(f"/ui/rfq/{rfq_id}")
+        if not self.page.click_submit(f"/ui/rfq/{rfq_id}/approve"):
+            self._fail(cell, "нет кнопки одобрения")
+        else:
+            self.page.wait_for(
+                "document.body && document.body.innerText.includes('одобрено')", 15
+            )
+            text = self._text()
+            if "одобрено, черновик ответа" not in text:
+                self._fail(cell, "после одобрения нет сообщения о черновике")
+            if "одобрена" not in text:
+                self._fail(cell, "статус заявки не стал «одобрена»")
+            if "Отправка писем выключена" not in text:
+                self._fail(cell, "выключенный SMTP не показан честно")
+            if "Журнал" not in text:
+                self._fail(cell, "в карточке нет журнала решений")
+        self._shot(cell, "05-approve")
+
+        # 6. КП HTML открывается в браузере и содержит документ.
+        cell = self._cell("demo-06-kp", f"/ui/rfq/{rfq_id}/kp.html")
+        info = self.page.goto(f"/ui/rfq/{rfq_id}/kp.html")
+        text = info.get("text") or ""
+        if "Коммерческое предложение" not in text:
+            self._fail(cell, "КП HTML не открылся как документ")
+        if "НДС" not in text:
+            self._fail(cell, "в КП нет строки НДС")
+        cell.status = (info.get("navigation") or {}).get("status")
+        self._shot(cell, "06-kp")
+
+        # 7. Отказ: причина и статус сохраняются.
+        cell = self._cell("demo-07-reject", "/ui")
+        self.page.goto("/ui")
+        self.page.upload('input[type="file"]', second)
+        self.page.click_submit("/ui/upload")
+        if not self._wait_path("/ui/rfq/"):
+            self._fail(cell, "второе письмо не открыло карточку")
+            self._shot(cell, "07-reject")
+            return self.results
+        rejected_id = str(self.page.evaluate("location.pathname") or "").rsplit("/", 1)[-1]
+        clicked = self.page.evaluate(
+            f"""
+            (function(){{
+              const form = document.querySelector('form[action="/ui/rfq/{rejected_id}/reject"]');
+              if (!form) return false;
+              const reason = form.querySelector('input[name="reason"]');
+              if (reason) reason.value = "проверка отказа";
+              const button = form.querySelector('button[type="submit"]');
+              if (button) button.click(); else form.submit();
+              return true;
+            }})()
+            """
+        )
+        if not clicked:
+            self._fail(cell, "нет формы отказа")
+        else:
+            self.page.wait_for(
+                "document.body && document.body.innerText.includes('отклонено')", 15
+            )
+            text = self._text()
+            if "отклонено" not in text:
+                self._fail(cell, "после отказа нет подтверждения")
+            if "отказ" not in text:
+                self._fail(cell, "статус заявки не стал «отказ»")
+        self._shot(cell, "07-reject")
+        return self.results
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Браузерный проход kpbot по матрице экранов")
     parser.add_argument("--url", default=os.environ.get("KPBOT_URL", "http://127.0.0.1:8010"))
@@ -1084,6 +1396,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--role", action="append", choices=sorted(ROLE_LABELS),
                         help="ограничить роли (можно несколько раз)")
     parser.add_argument("--pages", default="", help="список имён страниц через запятую")
+    parser.add_argument(
+        "--scenario", choices=("matrix", "demo", "all"), default="matrix",
+        help="matrix — обход экранов; demo — путь письмо → КП; all — оба",
+    )
     parser.add_argument("--skip-widths", default="", help="desktop,mobile — какие ширины не проверять")
     parser.add_argument("--no-screenshots", action="store_true")
     parser.add_argument("--allow-console", action="store_true",
