@@ -1168,7 +1168,7 @@ async def ui_prices_export(request: Request):
     строк и подменял их ставкой клиента.
     """
     if not is_authenticated(request):
-        raise HTTPException(status_code=401, detail="нужен вход")
+        return login_redirect(request)
     from .pricelist import write_xlsx
 
     temp_path = _upload_temp(".xlsx", "price-export")
@@ -2387,7 +2387,7 @@ async def ui_admin_events(request: Request):
 async def ui_prices_search(request: Request, q: str = "", limit: int = 20):
     """Подсказка по прайсу для карточки: вместо 10 000 <option> в каждой строке."""
     if not is_authenticated(request):
-        raise HTTPException(status_code=401, detail="нужен вход")
+        return login_redirect(request)
     query = (q or "").strip()[:80]
     if len(query) < 2:
         return JSONResponse([])

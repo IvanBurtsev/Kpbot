@@ -191,7 +191,9 @@ class PricesPageTest(unittest.TestCase):
 
     def test_export_requires_login(self) -> None:
         fresh = TestClient(app, follow_redirects=False)
-        self.assertEqual(fresh.get("/ui/prices/export.xlsx").status_code, 401)
+        response = fresh.get("/ui/prices/export.xlsx")
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("/ui/login", response.headers.get("location", ""))
 
     def test_stock_table_is_shown(self) -> None:
         self._upload(
