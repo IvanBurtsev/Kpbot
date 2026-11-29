@@ -4,6 +4,7 @@
 <section class="card">
   <h1>Подключение сервиса</h1>
   {% if flash %}<p class="ok">{{ flash }}</p>{% endif %}
+  {% if warning %}<p class="warn">{{ warning }}</p>{% endif %}
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
 
   {% if state.done %}

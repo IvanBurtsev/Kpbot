@@ -886,7 +886,7 @@ async def apply_company_form(form) -> str:
         for key in allowed
         if key in form
     }
-    vat_warning = ""
+    warnings: list[str] = []
 
     # Расчёт клиента: ставка, режим цен и доставка. Пишем только если поля пришли —
     # мастер подключения эти поля не отправляет и не должен сбрасывать настройки.
@@ -905,11 +905,12 @@ async def apply_company_form(form) -> str:
                     else:
                         # 20% и 18% — ставки прошлых лет. С 2026 года основная
                         # 22% (ст. 164 НК РФ): сохранять незаконную ставку нельзя.
-                        vat_warning = (
+                        message = (
                             f"ставка НДС {percent:g}% не применяется с 01.01.2026 — "
                             "оставлена прежняя. Законные ставки: 22% (основная), 10%, 7%, 5%, 0%"
                         )
-                        log.error("настройки: %s", vat_warning)
+                        warnings.append(message)
+                        log.error("настройки: %s", message)
                 else:
                     log.warning("ставка НДС в форме вне 0..100: %r — оставляю прежнюю", raw_rate)
             except (InvalidOperation, ValueError):
@@ -937,13 +938,21 @@ async def apply_company_form(form) -> str:
         raw = await logo.read(settings.max_logo_bytes + 1)
         if len(raw) > settings.max_logo_bytes:
             log.warning("логотип больше %s байт — пропущен", settings.max_logo_bytes)
+            # Молча пропущенный логотип — это «реквизиты сохранены» без логотипа:
+            # человек уходит с мыслью, что всё загрузилось, и видит пустое место
+            # в КП. Говорим вслух, как и о незаконной ставке НДС.
+            warnings.append(
+                f"логотип больше {settings.max_logo_bytes // 1024} КБ — не сохранён, уменьшите файл"
+            )
         else:
             kind = (logo.content_type or "").split("/")[-1].lower()
             if kind in ("png", "jpeg", "jpg", "webp", "svg+xml"):
                 values["company_logo"] = "data:image/%s;base64,%s" % (kind, base64.b64encode(raw).decode("ascii"))
+            else:
+                warnings.append("логотип не сохранён: нужен PNG, JPEG, WebP или SVG")
 
     store.set_settings(values)
-    return vat_warning
+    return "; ".join(warnings)
 
 
 @app.get("/ui/stats", response_class=HTMLResponse)
@@ -1124,6 +1133,8 @@ async def ui_prices_upload(request: Request):
         )
     if report.skipped_prices:
         notes.append(f"строк с нечитаемой ценой пропущено: {report.skipped_prices}")
+    if report.skipped_rows:
+        notes.append(f"строк короче шапки пропущено: {report.skipped_rows}")
     return _prices_page(
         flash=f"прайс обновлён: {count} позиций",
         warning="; ".join(notes),
@@ -1241,11 +1252,18 @@ def setup_error_page(request: Request, message: str, *, code: int = 400) -> HTML
 
 
 @app.get("/ui/setup", response_class=HTMLResponse)
-async def ui_setup(request: Request, flash: str = ""):
+async def ui_setup(request: Request, flash: str = "", warning: str = ""):
     denied = admin_only(request)
     if denied is not None:
         return denied
-    return page("setup.html", request, active_page="setup", state=setup_state(), flash=flash[:200])
+    return page(
+        "setup.html",
+        request,
+        active_page="setup",
+        state=setup_state(),
+        flash=flash[:200],
+        warning=warning[:300],
+    )
 
 
 @app.post("/ui/setup/company")
@@ -1270,10 +1288,11 @@ async def ui_setup_company(request: Request):
         )
     warning = await apply_company_form(form)
     store.log_event("setup_company", actor_of(request), name[:120])
-    return RedirectResponse(
-        f"/ui/setup?flash={quote(warning or 'шаг 1 готов: реквизиты сохранены')}",
-        status_code=status.HTTP_303_SEE_OTHER,
-    )
+    url = f"/ui/setup?flash={quote('шаг 1 готов: реквизиты сохранены')}"
+    if warning:
+        # НДС и логотип могли не сохраниться — это не «готово», а замечание.
+        url += f"&warning={quote(warning)}"
+    return RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
 
 
 @app.post("/ui/setup/price")
@@ -1323,11 +1342,13 @@ async def ui_setup_price(request: Request):
         notes.append(f"повторяющихся артикулов: {report.duplicates} (оставлена последняя строка)")
     if report.skipped_prices:
         notes.append(f"строк с нечитаемой ценой пропущено: {report.skipped_prices}")
+    if report.skipped_rows:
+        notes.append(f"строк короче шапки пропущено: {report.skipped_rows}")
+    url = f"/ui/setup?flash={quote(flash)}"
     if notes:
-        flash += ". " + "; ".join(notes)
-    return RedirectResponse(
-        f"/ui/setup?flash={quote(flash)}", status_code=status.HTTP_303_SEE_OTHER
-    )
+        # Замечание — жёлтым: «шаг 2 готов» и «строки пропущены» одновременно.
+        url += f"&warning={quote('; '.join(notes))}"
+    return RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
 
 
 @app.post("/ui/setup/mail")

@@ -415,6 +415,9 @@ class PriceLoadReport:
     items: list[PriceItem]
     duplicates: int = 0
     skipped_prices: int = 0
+    # Строки, в которых есть данные, но не хватает колонок до цены: раньше они
+    # молча выпадали, и «прайс обновлён» скрывало потерю позиции.
+    skipped_rows: int = 0
 
 
 def load_price_items(
@@ -476,9 +479,12 @@ def load_price_items_report(
     by_sku: dict[str, PriceItem] = {}
     duplicates = 0
     skipped_prices = 0
+    skipped_rows = 0
     foreign: set[str] = set()
     for row in rows:
         if len(row) <= max(columns["name"], columns["price"]):
+            if any(str(cell or "").strip() for cell in row):
+                skipped_rows += 1
             continue
 
         def cell(key: str) -> str:
@@ -535,6 +541,8 @@ def load_price_items_report(
         log.warning("в прайсе %s строк с повторяющимся артикулом — оставлена последняя", duplicates)
     if skipped_prices:
         log.warning("в прайсе %s строк с нечитаемой или отрицательной ценой — пропущены", skipped_prices)
+    if skipped_rows:
+        log.warning("в прайсе %s строк короче шапки — пропущены", skipped_rows)
     if foreign:
         raise ValidationError(
             f"прайс в валюте {', '.join(sorted(foreign))}: цены не пересчитываются "
@@ -544,7 +552,10 @@ def load_price_items_report(
         raise ValidationError("прайс-лист пуст или не распознан")
     # Порядок строк прайса не важен, но стабильный порядок упрощает тесты и diff.
     return PriceLoadReport(
-        items=list(by_sku.values()), duplicates=duplicates, skipped_prices=skipped_prices
+        items=list(by_sku.values()),
+        duplicates=duplicates,
+        skipped_prices=skipped_prices,
+        skipped_rows=skipped_rows,
     )
 
 

@@ -87,6 +87,38 @@ class SetupPageTest(unittest.TestCase):
         self.assertIn("название компании обязательно", response.text)
         self.assertEqual(store.get_settings().get("company_name", ""), before)
 
+    def test_logo_problems_are_reported_not_silent(self) -> None:
+        """Логотип не сохранился — это видно жёлтым, а не «реквизиты сохранены»."""
+        token = _csrf(self.client, "/ui/setup")
+        big = b"\x89PNG\r\n\x1a\n" + b"0" * (300 * 1024)
+        response = self.client.post(
+            "/ui/setup/company",
+            data={"csrf_token": token, "name": "ООО Логотип", "email": "box@example.ru"},
+            files={"logo": ("logo.png", big, "image/png")},
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("warning=", response.headers["location"])
+        page = self.client.get(response.headers["location"]).text
+        self.assertIn("логотип", page)
+        self.assertIn('class="warn"', page)
+        self.assertEqual(store.get_settings().get("company_logo", ""), "")
+
+        wrong = self.client.post(
+            "/ui/setup/company",
+            data={"csrf_token": token, "name": "ООО Логотип", "email": "box@example.ru"},
+            files={"logo": ("note.txt", b"hello", "text/plain")},
+        )
+        self.assertIn("warning=", wrong.headers["location"])
+
+        small = b"\x89PNG\r\n\x1a\n" + b"0" * 1024
+        ok = self.client.post(
+            "/ui/setup/company",
+            data={"csrf_token": token, "name": "ООО Логотип", "email": "box@example.ru"},
+            files={"logo": ("logo.png", small, "image/png")},
+        )
+        self.assertNotIn("warning=", ok.headers["location"])
+        self.assertTrue(store.get_settings().get("company_logo", ""), "логотип не сохранён")
+
     def test_company_step_rejects_broken_email(self) -> None:
         token = _csrf(self.client, "/ui/setup")
         response = self.client.post(

@@ -331,6 +331,18 @@ class PricesFeedbackTest(unittest.TestCase):
         self.assertIn("'+7 900", cells)
         self.assertNotIn("=1+1", cells)
 
+    def test_short_rows_are_reported(self) -> None:
+        """Строка короче шапки не попадает в прайс — об этом надо сказать."""
+        response = self._upload(
+            "short.csv",
+            "Код;Наименование;Ед.;Цена\nA;Товар;шт;10\nB;Короткая строка\n".encode(),
+        )
+        from urllib.parse import unquote_plus
+
+        warning = unquote_plus(response.headers["location"].split("warning=", 1)[-1])
+        self.assertIn("короче шапки", warning)
+        self.assertEqual(store.price_count(), 1, "в прайс попала лишняя строка")
+
     def test_long_search_query_is_truncated(self) -> None:
         """Запрос на килобайты не должен раздувать ссылки пагинации."""
         page = self.client.get("/ui/prices", params={"q": "я" * 500}).text
