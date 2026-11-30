@@ -15,7 +15,7 @@
 | ID | S | Что было не так | Коммит |
 |---|---|---|---|
 | B-039 | S2 | «Кабель ВВГнг 3х2,5 — 5 м» терялся: запятая в сечении резала строку, заявка оставалась без позиции | `0972f92` |
-| B-040 | S2 | Вход в кабинет по e-mail без ссылки `?t=` проверял только основную базу: client_admin/manager получали 401 при верном пароле | `6b36d09` |
+| B-040 | S2 | Вход в кабинет по e-mail без ссылки `?t=` проверял только основную базу: client_admin/manager получали 401 при верном пароле | `6b36d09`, `2f52226` |
 | B-041 | S3 | Приостановленный клиент на `/cabinet/login?t=` получал 404 вместо понятного 403 | `9da7cff` |
 | B-042 | S3 | `1c-delete` тестового счёта: 1С ответила 500 «Нарушение прав доступа!» — внешнее ограничение прав пользователя `kpbot` | — |
 
@@ -202,8 +202,10 @@ MT-002 × 2 × 520,00.
 ### 4.10. Безопасность
 
 - CSP, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
-  `Referrer-Policy: no-referrer` — на `/healthz`, `/api/docs`, `/ui/login`,
-  `/cabinet/login`, `/ui`;
+  `Referrer-Policy: no-referrer` — на стенде (`/healthz`, `/api/docs`,
+  `/ui/login`, `/cabinet/login`, `/ui`) и на проде `/healthz`;
+  прод также отдаёт `Strict-Transport-Security: max-age=31536000;
+  includeSubDomains`;
 - сессия: `HttpOnly`, `SameSite=Lax`; `Secure` в dev нет, в prod должен
   включаться по HTTPS (код `production_problems` это требует);
 - POST без CSRF: `/ui/logout` → 403, `/cabinet/cart/add` → 403;
@@ -282,10 +284,12 @@ MT-002 × 2 × 520,00.
 
 ## 6. Что осталось и почему
 
-1. **Production-сервер.** Нет SSH-доступа: `root@45.152.202.114` отвечает
+1. **Production-сервер.** Публичный `https://debtcrm.duckdns.org:8443/healthz`
+   отвечает `200 {"status":"ok","version":"0.2.1"}`, `/ui/login` — 200, но
+   SSH-доступа нет: `root@45.152.202.114` отвечает
    `Permission denied (publickey,password)`. Поэтому не выполнены
    `deploy.sh`, production smoke 8/8, read-only matrix, проверка 4 таймеров,
-   `journalctl -p err`, боевой `doctor` 0/0 и равенство
+   `journalctl -p err`, боевой `doctor` 0/0, сверка коммита и равенство
    `local = origin/main = сервер`. Нужен пароль/ключ владельца.
 2. **Живой Rambler.** Папка `kpbot`, заявка `94b4b87b` и дедупликация
    подтверждены 30.11.2026; в этой смене нет доступа к серверному `.env`.
@@ -319,7 +323,7 @@ MT-002 × 2 × 520,00.
 
 | Проверка | Результат |
 |---|---|
-| Полный набор тестов | **785 OK** (лог `.tmp/audit/evidence/4.14/full-tests-final.log`) |
+| Полный набор тестов | **786 OK** (лог `.tmp/audit/evidence/4.14/full-tests-final3.log`) |
 | `check_docs_links.py` | 56 файлов, 0 сломано |
 | `smoke.py` на стенде | **8/8** |
 | Матрица | **204 ячейки / 0 провалов / 0 пропусков** |
