@@ -359,7 +359,10 @@ async def login(request: Request):
             )
         if found_user is not None:
             db_path = Path(found_path)
-            if found_code:
+            # «default» — основная база, а не отдельный кабинет: куку клиента
+            # для неё не ставим, иначе вход в основную базу оставляет чужой
+            # tenant-контекст от предыдущей сессии.
+            if found_code and found_code != "default":
                 tenant = _resolve_tenant(found_code)
                 if tenant is None:
                     return _page(
