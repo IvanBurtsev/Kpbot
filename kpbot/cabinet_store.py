@@ -731,11 +731,6 @@ class CabinetStore:
             result.append(item)
         return result
 
-    def orders_count(self) -> int:
-        """Сколько заказов всего: без этого клиент выгрузки не знает о страницах."""
-        with closing(self._connect()) as conn:
-            return int(conn.execute("SELECT COUNT(*) AS c FROM cabinet_orders").fetchone()["c"])
-
     def orders_between(
         self, company_id: str, start: str, end: str, *, limit: int = 20_000
     ) -> list[dict]:
