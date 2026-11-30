@@ -111,6 +111,12 @@
   .included li{position:relative; padding-left:26px; color:#c7d3e4; font-size:15px}
   .included li::before{content:"—"; position:absolute; left:0; color:var(--gold)}
 
+  /* video */
+  .video-card{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; margin-top:32px}
+  .video-card video{display:block; width:100%; height:auto; background:#000}
+  .video-meta{display:flex; flex-wrap:wrap; gap:10px 22px; align-items:center; justify-content:space-between; padding:16px 20px; color:var(--muted); font-size:14px}
+  .video-meta b{color:var(--text); font-weight:600}
+
   /* cta */
   .cta{background:linear-gradient(160deg,#13203a 0%,#0d1729 100%); border:1px solid var(--line); border-radius:24px; padding:clamp(32px,5vw,56px); text-align:center; margin:88px 0}
   .cta h2{max-width:20ch; margin:0 auto}
@@ -159,6 +165,7 @@
     <a class="logo" href="#top"><i>k</i>kpbot</a>
     <nav>
       <a href="#look">Как выглядит</a>
+      <a href="#video">Обзор</a>
       <a href="#how">Как работает</a>
       <a href="#who">Кому</a>
       <a href="#facts">Факты</a>
@@ -185,8 +192,11 @@
         <p class="hero-note">Без регистрации и форм: письмо или сообщение — договоримся о времени.</p>
       </div>
       <div class="shot tall">
-        <div class="shot-bar"><span></span><span></span><span></span><em>kpbot · карточка заявки</em></div>
-        <img src="assets/zayavka-crop.png" alt="Карточка заявки: письмо клиента, расчёт по прайсу и суммы с НДС" width="1600" height="1250">
+        <div class="shot-bar"><span></span><span></span><span></span><em>kpbot · демо, 7 секунд</em></div>
+        <picture>
+          <source srcset="assets/demo-loop.webp" type="image/webp">
+          <img src="assets/demo-poster.png" alt="Демо kpbot: письмо с заявкой, коммерческое предложение и счёт в 1С" width="1000" height="625">
+        </picture>
       </div>
     </div>
   </div>
@@ -220,6 +230,24 @@
         </div>
       </div>
       <p class="disclaimer">Скриншоты — из демо-базы сервиса. Суммы и контрагенты демонстрационные, интерфейс настоящий.</p>
+    </div>
+  </section>
+
+  <section id="video">
+    <div class="wrap">
+      <p class="eyebrow">Обзор за минуту</p>
+      <h2>Что происходит с заявкой — на реальных экранах</h2>
+      <p class="lead" style="margin-top:16px">Письмо, разбор строк, КП с НДС, счёт в 1С, прайс, админка и отчёт. Без актёров и ускорений: запись собрана из настоящих экранов сервиса.</p>
+      <div class="video-card">
+        <video controls preload="none" playsinline poster="assets/overview-poster.jpg" width="1280" height="800">
+          <source src="assets/overview.mp4" type="video/mp4">
+          Ваш браузер не показывает видео — <a href="assets/overview.mp4">скачать обзор (1:19, MP4)</a>.
+        </video>
+        <div class="video-meta">
+          <span><b>1:19</b> · демо-база, реальные экраны</span>
+          <span>Хотите так же на своих письмах? <a href="mailto:krzkrzkrzkrzkrzkrzkrz@gmail.com?subject=kpbot%3A%20демо%2015%20минут" style="color:var(--gold); text-decoration:none">Показать демо 15 минут</a></span>
+        </div>
+      </div>
     </div>
   </section>
 
