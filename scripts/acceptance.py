@@ -3,7 +3,7 @@
 Запуск при поднятом сервере:
     python scripts/acceptance.py --url http://127.0.0.1:8000
 
-Пишет data/presentation/acceptance.json и docs/ACCEPTANCE.md.
+Пишет data/presentation/acceptance.json и data/presentation/acceptance.md.
 Ничего не меняет в 1С и в рабочей базе; 1С проверяется, только если заданы
 KPBOT_ONE_C_BASE_URL / KPBOT_ONE_C_USER / KPBOT_ONE_C_PASSWORD.
 """
@@ -166,11 +166,11 @@ def main() -> int:
         "## Smoke",
         f"* {payload['smoke']['passed']} из 8 проверок живого сервиса",
     ]
-    (ROOT / "docs" / "ACCEPTANCE.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (OUT_DIR / "acceptance.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     for item in checks:
         print(f"[{item['status']:>4}] {item['name']}: {item['detail']}")
-    print("\nотчёт: data/presentation/acceptance.json, docs/ACCEPTANCE.md")
+    print("\nотчёт: data/presentation/acceptance.json, data/presentation/acceptance.md")
     return 0 if all(item["status"] in {"ok", "info", "skip", "warn"} for item in checks) else 1
 
 

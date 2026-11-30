@@ -1,4 +1,4 @@
-"""Клиент к 1С: остатки и цены по OData, создание документа.
+﻿"""Клиент к 1С: остатки и цены по OData, создание документа.
 
 Почему так, а не «через файл»: OData — штатный интерфейс 1С, он есть в любой
 типовой конфигурации, и на клиентской базе его достаточно включить. Здесь только
@@ -864,7 +864,7 @@ class OneCClient:
         if not self.service_url:
             raise OneCError(
                 "не задан KPBOT_ONE_C_SERVICE_URL — адрес HTTP-сервиса 1С "
-                "(см. docs/ONE_C_HTTP_SERVICE.md)"
+                "(см. docs/INTEGRATIONS_1C.md)"
             )
         if not lines:
             raise OneCError("пустой счёт: в расчёте нет строк")
