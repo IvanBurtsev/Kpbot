@@ -46,6 +46,9 @@
   nav{display:flex; gap:22px; margin-left:auto}
   nav a{color:var(--muted); text-decoration:none; font-size:14px}
   nav a:hover{color:var(--text)}
+  .hright{display:flex; align-items:center; gap:18px; margin-left:18px}
+  .login{color:var(--muted); text-decoration:none; font-size:14px; white-space:nowrap; border-bottom:1px solid transparent; padding-bottom:1px}
+  .login:hover{color:var(--text); border-color:var(--gold)}
   .btn{display:inline-flex; align-items:center; justify-content:center; gap:10px; padding:13px 22px; border-radius:12px; font-weight:700; text-decoration:none; border:1px solid transparent; transition:transform .15s ease, background .15s ease}
   .btn:hover{transform:translateY(-1px)}
   .btn-gold{background:var(--gold); color:#0b1220}
@@ -116,9 +119,15 @@
   .contacts{display:flex; flex-wrap:wrap; gap:22px; justify-content:center; margin-top:24px; color:var(--muted); font-size:14px}
   .contacts a{color:var(--text); text-decoration:none; border-bottom:1px solid #2a3a58}
   .contacts a:hover{border-color:var(--gold)}
+  .cta-login{margin-top:18px; color:var(--muted); font-size:14px}
+  .cta-login a{color:var(--text); text-decoration:none; border-bottom:1px solid #2a3a58}
+  .cta-login a:hover{border-color:var(--gold)}
 
   footer{border-top:1px solid var(--line); padding:30px 0 40px; color:#7f8ca1; font-size:13px}
   .foot{display:flex; flex-wrap:wrap; gap:14px; align-items:center; justify-content:space-between}
+  .foot a{color:#b9c6da; text-decoration:none; border-bottom:1px solid #2a3a58}
+  .foot a:hover{border-color:var(--gold)}
+  .foot-links{display:flex; gap:10px; flex-wrap:wrap; align-items:center}
 
   @media (max-width:960px){
     .hero{grid-template-columns:1fr; gap:36px; padding:56px 0}
@@ -126,6 +135,7 @@
     .cols{grid-template-columns:1fr}
     .included{grid-template-columns:1fr}
     nav{display:none}
+    .hright{margin-left:auto}
   }
   @media (max-width:640px){
     section{padding:64px 0}
@@ -154,7 +164,10 @@
       <a href="#facts">Факты</a>
       <a href="#rollout">Внедрение</a>
     </nav>
-    <a class="btn btn-gold btn-sm header-cta" href="mailto:krzkrzkrzkrzkrzkrzkrz@gmail.com?subject=kpbot%3A%20демо%2015%20минут">Демо 15 минут</a>
+    <div class="hright">
+      <a class="login" href="https://debtcrm.duckdns.org:8443/ui/login" title="Вход для поставщика">Вход</a>
+      <a class="btn btn-gold btn-sm header-cta" href="mailto:krzkrzkrzkrzkrzkrzkrz@gmail.com?subject=kpbot%3A%20демо%2015%20минут">Демо 15 минут</a>
+    </div>
   </div>
 </header>
 
@@ -327,18 +340,19 @@
         <a class="btn btn-gold" href="mailto:krzkrzkrzkrzkrzkrzkrz@gmail.com?subject=kpbot%3A%20демо%2015%20минут&body=Здравствуйте!%20Хочу%20посмотреть%20демо%20kpbot.%20Удобное%20время%3A%20">Написать на почту</a>
       </div>
       <div class="contacts">
+        <a href="tel:+79888686617">+7 988 868-66-17</a>
         <a href="mailto:krzkrzkrzkrzkrzkrzkrz@gmail.com">krzkrzkrzkrzkrzkrzkrz@gmail.com</a>
         <span>MAX: @se15078947</span>
-        <span>Telegram — по запросу</span>
       </div>
+      <p class="cta-login">Уже подключены? <a href="https://debtcrm.duckdns.org:8443/ui/login">Войти в систему</a></p>
     </div>
   </div>
 </main>
 
 <footer>
   <div class="wrap foot">
-    <span>kpbot · версия 0.2.1 · пилот</span>
-    <span>Заявка из письма → КП → счёт в 1С</span>
+    <span>kpbot · версия 0.2.1 · пилот · <a href="tel:+79888686617">+7 988 868-66-17</a></span>
+    <span class="foot-links"><a href="https://debtcrm.duckdns.org:8443/ui/login">Вход для поставщика</a><span>·</span><a href="https://debtcrm.duckdns.org:8443/cabinet/login">Кабинет покупателя</a></span>
   </div>
 </footer>
 
