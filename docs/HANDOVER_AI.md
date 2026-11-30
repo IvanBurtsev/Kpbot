@@ -1,7 +1,8 @@
 # ТЗ следующему агенту: kpbot после смены 01.12.2026
 
-Состояние на 01.12.2026, 01:20 МСК. `HEAD = origin/main = e78feaf`, дерево
-чистое; сервер `/opt/kpbot` — тот же коммит, health ok, `doctor` 0/0.
+Состояние на 01.12.2026, ~03:00 МСК. `HEAD = origin/main` (см. `git log -1`),
+дерево чистое; состояние сервера `/opt/kpbot` сверяй отдельно — оно могло
+отставать от локального.
 **Перед работой сверь `git log -1`, `git status` и сервер** — состояние могло
 уйти вперёд.
 
@@ -17,7 +18,7 @@
 | Прод | https://debtcrm.duckdns.org:8443, `/healthz`, `/api/docs` |
 | Лендинг | https://debtcrm.duckdns.org:8443/promo/ — `landing/`, nginx |
 | Презентация, PDF | `presentation/` |
-| Документация | `docs/`: PRODUCT, ROADMAP, OPERATIONS, INTEGRATIONS_1C, SALES, LEGAL, HISTORY, BUGS |
+| Документация | `docs/`: PRODUCT, ROADMAP, OPERATIONS, INTEGRATIONS_1C, SALES, LEGAL, HISTORY, BUGS, AUDIT_2026-12-01 |
 | Реестр дефектов | `docs/BUGS.md` — открытых нет |
 | Архив всех старых документов | git-тег `snapshot-2026-12-01` |
 
@@ -26,7 +27,7 @@
 ```bash
 cd C:\WORK\777 && git status && git log -1 --oneline
 python -m unittest discover -s tests          # 797 OK
-python scripts/check_docs_links.py            # 10 файлов, 0 сломано
+python scripts/check_docs_links.py            # 0 сломано
 ```
 
 На сервере:
