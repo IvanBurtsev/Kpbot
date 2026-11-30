@@ -33,9 +33,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: линт
-        # Информационный этап: правила включены узко (синтаксис/неопределённые имена),
-        # но база ещё не прогнана целиком — не блокируем сборку до отдельного PR.
-        continue-on-error: true
+        # Правила узкие (синтаксис/неопределённые имена), но база чистая — блокируем.
         run: |
           pip install ruff
           ruff check kpbot tests scripts
