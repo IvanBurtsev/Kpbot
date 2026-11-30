@@ -103,6 +103,14 @@ class DiagnoseTest(unittest.TestCase):
         self.assertTrue(report["reads"]["prices"]["ok"])
         self.assertFalse(report["reads"]["stock"]["ok"])
 
+    def test_progress_reports_each_step(self) -> None:
+        steps: list[str] = []
+        self._client(METADATA_UT).diagnose(progress=steps.append)
+        self.assertEqual(steps[0], "метаданные")
+        for name in ("nomenclature", "prices", "stock", "warehouses"):
+            self.assertIn(name, steps)
+        self.assertEqual(len(steps), 5)
+
     def test_bp_has_no_orders(self) -> None:
         report = self._client(METADATA_BP, prices=False).diagnose()
         self.assertIn("Бухгалтерия", report["configuration"])

@@ -1164,26 +1164,56 @@ def _save_one_c_env(values: dict[str, str], path: Path | None = None) -> Path:
 
 
 def cmd_one_c_setup(args: argparse.Namespace) -> int:
-    """Мастер подключения к 1С: определить конфигурацию и сохранить настройки."""
+    """Мастер подключения к 1С: определить конфигурацию и сохранить настройки.
+
+    Ввод спрашивается только в терминале. Раньше `1c-setup --json` в
+    неинтерактивном запуске молча ждал строку (25 минут простоя в смене
+    01.12.2026) или падал `EOFError`; теперь такой запуск сразу говорит, чего
+    не хватает, и возвращает 2.
+    """
     import getpass
     import json
 
     from .one_c import OneCClient, OneCError
     from .one_c_profiles import FEATURE_LABELS
 
-    url = (args.url or "").strip() or input("Адрес базы 1С (https://...): ").strip()
-    user = (args.user or "").strip() or input("Пользователь OData: ").strip()
-    password = args.password or os.environ.get("KPBOT_ONE_C_PASSWORD", "") or getpass.getpass("Пароль: ")
+    interactive = sys.stdin is not None and sys.stdin.isatty()
+
+    def asked(prompt: str, value: str) -> str:
+        value = (value or "").strip()
+        if value or not interactive:
+            return value
+        return input(prompt).strip()
+
+    url = asked("Адрес базы 1С (https://...): ", args.url)
+    user = asked("Пользователь OData: ", args.user)
+    password = args.password or os.environ.get("KPBOT_ONE_C_PASSWORD", "")
+    if not password and interactive:
+        password = getpass.getpass("Пароль: ")
     if not (url and user and password):
-        print("нужны адрес, пользователь и пароль")
+        missing = [
+            flag
+            for flag, value in (("--url", url), ("--user", user), ("--password", password))
+            if not value
+        ]
+        if interactive:
+            hint = "Заполните пропущенные поля мастера."
+        else:
+            hint = (
+                "В неинтерактивном запуске (cron, ssh без tty, --json) мастер не "
+                "спрашивает ввод: передайте флаги или пароль в KPBOT_ONE_C_PASSWORD."
+            )
+        print(f"1С: не хватает {', '.join(missing)}. {hint}", file=sys.stderr)
         return 2
 
     client = OneCClient(
-        url, user, password, timeout=60,
+        url, user, password, timeout=float(getattr(args, "timeout", 60.0)),
         service_url=(args.service_url or settings.one_c_service_url),
     )
     try:
-        report = client.diagnose()
+        report = client.diagnose(
+            progress=lambda step: print(f"1С: {step}…", file=sys.stderr, flush=True)
+        )
     except OneCError as exc:
         print(f"1С: {exc}")
         return 1
@@ -1901,6 +1931,9 @@ def main(argv: list[str] | None = None) -> int:
     one_c_setup.add_argument("--service-url", default="", help="адрес HTTP-сервиса для записи")
     one_c_setup.add_argument("--save", action="store_true", help="записать настройки в .env")
     one_c_setup.add_argument("--json", action="store_true", help="отчёт в JSON")
+    one_c_setup.add_argument(
+        "--timeout", type=float, default=60.0, help="таймаут одного запроса к 1С, секунд"
+    )
     one_c_setup.set_defaults(func=cmd_one_c_setup)
 
     one_c_stock = sub.add_parser("1c-stock", help="забрать остатки из 1С в базу")

@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -718,8 +719,19 @@ class OneCClient:
             self._entities = parse_entities(self._get("/$metadata").text)
         return self._entities
 
-    def diagnose(self) -> dict:
-        """Что умеет база: конфигурация, доступные чтения, признаки записи."""
+    def diagnose(self, progress: Callable[[str], None] | None = None) -> dict:
+        """Что умеет база: конфигурация, доступные чтения, признаки записи.
+
+        `progress` получает короткие шаги («метаданные», «prices», …): на большой
+        базе диагностика идёт долго, и молчащий процесс не отличить от
+        зависшего. Раньше `1c-setup --json` без пароля просто ждал ввода.
+        """
+
+        def note(step: str) -> None:
+            if progress is not None:
+                progress(step)
+
+        note("метаданные")
         report = detect_configuration(self.entity_sets())
         report["entities_total"] = len(self._entities or ())
         reads: dict[str, dict] = {}
@@ -730,6 +742,7 @@ class OneCClient:
             "warehouses": lambda: f"{len(self.warehouses())} складов",
         }
         for name, probe in probes.items():
+            note(name)
             try:
                 reads[name] = {"ok": True, "detail": probe()}
             except OneCError as exc:
