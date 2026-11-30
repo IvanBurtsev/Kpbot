@@ -51,18 +51,42 @@ class TenantCabinetTest(unittest.TestCase):
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(self.company["name"], dashboard.text)
 
-        # В основной базе такого покупателя нет — вход без кода не должен сработать.
-        fresh = TestClient(app, follow_redirects=False)
-        denied = fresh.post(
-            "/cabinet/login",
-            data={"email": self.user["email"], "password": self.password},
-        )
-        self.assertEqual(denied.status_code, 401)
+        # Вход без кода проверяется отдельным тестом: он ищет базу по e-mail.
 
     def test_unknown_tenant_code_is_404(self) -> None:
         page = self.client.get("/cabinet/login?t=zzzzzzzz")
         self.assertEqual(page.status_code, 404)
         self.assertIn("не найден", page.text)
+
+    def test_login_without_supplier_link_finds_tenant_by_email(self) -> None:
+        # Клиент поставщика не обязан помнить ссылку с кодом: вход по e-mail
+        # должен найти его базу, иначе пароль «неверный» при верном пароле.
+        response = self.client.post(
+            "/cabinet/login",
+            data={"email": self.user["email"], "password": self.password},
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn(CLIENT_TENANT_COOKIE, response.cookies)
+        dashboard = self.client.get("/cabinet")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(self.company["name"], dashboard.text)
+
+    def test_login_without_link_is_ambiguous_for_two_suppliers(self) -> None:
+        other_path = TMP / f"tenant-other-{uuid.uuid4().hex[:8]}.sqlite3"
+        registry.create(f"ООО Второй-{uuid.uuid4().hex[:8]}", other_path)
+        other_company = CabinetStore(other_path).create_company("ООО Покупатель-2")
+        CabinetStore(other_path).create_user(
+            other_company["id"],
+            email=self.user["email"],
+            password="password2",
+            role="client_admin",
+        )
+        response = self.client.post(
+            "/cabinet/login",
+            data={"email": self.user["email"], "password": self.password},
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("нескольких поставщиков", response.text)
 
     def test_paused_tenant_is_403_not_404(self) -> None:
         registry.set_status(self.tenant["id"], "paused")

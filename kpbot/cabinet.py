@@ -340,6 +340,33 @@ async def login(request: Request):
 
     # Код из ссылки важнее куки: поставщик мог прислать вход в другой кабинет.
     db_path = Path(tenant["db_path"]) if tenant else current_client_db(settings.db_path)
+    if tenant is None and not tenant_code:
+        # Без ссылки поставщика человек вводит только e-mail. Раньше вход
+        # проверял лишь основную базу, и клиент поставщика с отдельной базой
+        # получал «неверный логин или пароль», хотя забытый пароль для того же
+        # адреса уже искался по всем базам. Ищем кабинет так же, как в /forgot.
+        found_path, found_code, found_user, ambiguous = _find_cabinet_user(email)
+        if ambiguous:
+            return _page(
+                request,
+                "cabinet/login.html",
+                code=409,
+                error="этот адрес есть у нескольких поставщиков — откройте вход по ссылке своего поставщика",
+                user=None,
+                company=None,
+                tenant_code="",
+                tenant_name="",
+            )
+        if found_user is not None:
+            db_path = Path(found_path)
+            if found_code:
+                tenant = _resolve_tenant(found_code)
+                if tenant is None:
+                    return _page(
+                        request, "cabinet/login.html", code=403,
+                        error="доступ клиента приостановлен, обратитесь к поставщику",
+                        user=None, company=None, tenant_code="", tenant_name="",
+                    )
     store = CabinetStore(db_path)
     store.init_schema()
     user = await run_in_threadpool(store.authenticate, email, password)
