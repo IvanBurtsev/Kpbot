@@ -370,6 +370,18 @@ async def login(request: Request):
                         error="доступ клиента приостановлен, обратитесь к поставщику",
                         user=None, company=None, tenant_code="", tenant_name="",
                     )
+        # Основная база не обязана быть в реестре (в тестах и на старых
+        # установках её там нет). Проверяем её явно: иначе вход в основную
+        # базу при оставшейся tenant-куке снова отвечает «неверный пароль».
+        default_user = CabinetStore(settings.db_path).user_by_email(email)
+        if found_user is not None and default_user is not None and Path(found_path) != Path(settings.db_path):
+            return _page(
+                request, "cabinet/login.html", code=409,
+                error="этот адрес есть и в основной базе, и у поставщика — откройте вход по ссылке поставщика",
+                user=None, company=None, tenant_code="", tenant_name="",
+            )
+        if found_user is None and default_user is not None:
+            db_path = Path(settings.db_path)
     store = CabinetStore(db_path)
     store.init_schema()
     user = await run_in_threadpool(store.authenticate, email, password)
@@ -383,9 +395,16 @@ async def login(request: Request):
                      error="доступ компании приостановлен, обратитесь к поставщику",
                      user=None, company=None,
                      tenant_code=tenant["id"] if tenant else "", tenant_name=tenant["name"] if tenant else "")
+    # Для основной базы tenant-контекст всегда пустой, даже если в браузере
+    # осталась кука прошлого клиента: иначе сессия подписывается старым
+    # tenant id, кука удаляется, и следующий запрос уже не находит сессию.
+    session_tenant = (
+        tenant["id"] if tenant
+        else ("default" if db_path == settings.db_path else _client_tenant_id(request))
+    )
     token = make_user_session(
         settings.session_secret,
-        f"{tenant['id'] if tenant else _client_tenant_id(request)}:{user['id']}",
+        f"{session_tenant}:{user['id']}",
         settings.session_ttl_seconds,
     )
     response = RedirectResponse("/cabinet", status_code=status.HTTP_303_SEE_OTHER)

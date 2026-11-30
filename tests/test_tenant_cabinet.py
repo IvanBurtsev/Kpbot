@@ -71,6 +71,34 @@ class TenantCabinetTest(unittest.TestCase):
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(self.company["name"], dashboard.text)
 
+    def test_default_login_clears_stale_tenant_context(self) -> None:
+        # Сначала входим в кабинет клиента поставщика — остаётся tenant-кука.
+        self.client.post(
+            "/cabinet/login",
+            data={
+                "email": self.user["email"],
+                "password": self.password,
+                "tenant": self.tenant["id"],
+            },
+        )
+        self.assertIn(CLIENT_TENANT_COOKIE, self.client.cookies)
+
+        suffix = uuid.uuid4().hex[:8]
+        default_store = CabinetStore(settings.db_path)
+        company = default_store.create_company(f"Основной покупатель-{suffix}")
+        email = f"default-{suffix}@test.ru"
+        default_store.create_user(
+            company["id"], email=email, password="password1", role="client_admin"
+        )
+        response = self.client.post(
+            "/cabinet/login", data={"email": email, "password": "password1"}
+        )
+        self.assertEqual(response.status_code, 303)
+        # Кука прошлого клиента снята, а сессия основной базы работает.
+        dashboard = self.client.get("/cabinet")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(company["name"], dashboard.text)
+
     def test_login_without_link_is_ambiguous_for_two_suppliers(self) -> None:
         other_path = TMP / f"tenant-other-{uuid.uuid4().hex[:8]}.sqlite3"
         registry.create(f"ООО Второй-{uuid.uuid4().hex[:8]}", other_path)
