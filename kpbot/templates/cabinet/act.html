@@ -70,6 +70,12 @@
 
   <div class="total">Итого: {{ turnover|rub }} ₽</div>
 
+  {% if not_shipped %}
+  <div class="note">
+    Заказы в обработке ({{ not_shipped }}) в оборот не включены: акт сверки — по отгруженным.
+  </div>
+  {% endif %}
+
   {% if excluded %}
   <div class="note">
     Отменённые заказы ({{ excluded }}) в оборот не включены — это отмена, а не отгрузка.

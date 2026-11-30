@@ -1444,9 +1444,13 @@ def reconciliation_act(request: Request, start: str = "", end: str = ""):
     period_start = period_start_date.isoformat()
     period_end = period_end_date.isoformat()
     all_orders = cabinet_store().orders_between(company["id"], period_start, period_end)
-    # Отменённые заказы в сверку не идут: это не оборот, а отмена.
+    # Акт сверки — про отгруженные товары: заказы «в обработке» и отменённые
+    # в оборот не входят. Иначе покупатель сверяет ещё не отгруженное.
     cancelled = [order for order in all_orders if order["status"] == "cancelled"]
-    orders = [order for order in all_orders if order["status"] != "cancelled"]
+    not_shipped = [
+        order for order in all_orders if order["status"] not in ("shipped", "cancelled")
+    ]
+    orders = [order for order in all_orders if order["status"] == "shipped"]
     turnover = sum((_fmt(order["total"]) for order in orders), Decimal(0))
     body = render_template(
         "cabinet/act.html",
@@ -1459,6 +1463,7 @@ def reconciliation_act(request: Request, start: str = "", end: str = ""):
         period_end=period_end,
         note=note,
         excluded=len(cancelled),
+        not_shipped=len(not_shipped),
         balance=_fmt(company.get("balance")),
         debt=_fmt(company.get("debt")),
         credit_limit=_fmt(company.get("credit_limit")),

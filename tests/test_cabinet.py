@@ -578,6 +578,7 @@ class AdminAndDocsTest(CabinetBase):
         self.assertIn("Универсальный передаточный документ", upd.text)
         self.assertIn("Главный бухгалтер", upd.text)
 
+        self.cabinet.update_status(order_id, "shipped")
         act = self.client.get("/cabinet/documents/act")
         self.assertIn("Акт сверки", act.text)
         self.assertIn("за период с", act.text)
@@ -596,6 +597,19 @@ class AdminAndDocsTest(CabinetBase):
         fresh = TestClient(app, follow_redirects=False)
         fresh.post("/cabinet/login", data={"email": manager["email"], "password": password})
         self.assertEqual(fresh.get("/cabinet/documents/act").status_code, 403)
+
+    def test_act_counts_only_shipped(self) -> None:
+        """Акт сверки — по отгруженным: «в обработке» не оборот."""
+        order_id = self._order()
+        page = self.client.get("/cabinet/documents/act")
+        self.assertIn("за выбранный период заказов нет", page.text)
+        self.assertIn("Заказы в обработке (1)", page.text)
+
+        self.cabinet.update_status(order_id, "shipped")
+        page = self.client.get("/cabinet/documents/act")
+        self.assertIn(self.cabinet.order(order_id)["number"], page.text)
+        self.assertIn("Оборот за период", page.text)
+        self.assertNotIn("Заказы в обработке", page.text)
 
 
 class OneCStubTest(CabinetBase):
