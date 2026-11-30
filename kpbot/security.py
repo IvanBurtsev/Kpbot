@@ -2,7 +2,8 @@
 
 Сервис намеренно не тащит JWT и OAuth: сессия — HMAC-подписанная метка
 времени в HttpOnly-cookie, CSRF — отдельный HMAC от сессии.
-В проде: argon2id для паролей, серверные сессии в Redis, rate limit в Redis.
+Пароли — PBKDF2-HMAC-SHA256; сессии и rate limit — в памяти процесса.
+Redis и Argon2id — план на 2–3 клиента, а не текущее состояние.
 """
 
 from __future__ import annotations
