@@ -119,29 +119,25 @@ NOMENCLATURE = {
     ]
 }
 WAREHOUSES = {"value": [{"Ref_Key": "w-1", "Description": "Основной склад"}]}
-INCOMING = {
+INCOMING = {"value": [{"Ref_Key": "doc-in-1", "Склад_Key": "w-1"}]}
+INCOMING_LINES = {
     "value": [
-        {
-            "Склад_Key": "w-1",
-            "Товары": [
-                {"Номенклатура_Key": "n-1", "Количество": 100},
-                {"Номенклатура_Key": "n-2", "Количество": "50"},
-            ],
-        }
+        {"Ref_Key": "doc-in-1", "Номенклатура_Key": "n-1", "Количество": 100},
+        {"Ref_Key": "doc-in-1", "Номенклатура_Key": "n-2", "Количество": "50"},
     ]
 }
-OUTGOING = {
-    "value": [
-        {
-            "Склад_Key": "w-1",
-            "Товары": [{"Номенклатура_Key": "n-1", "Количество": 30}],
-        }
-    ]
+OUTGOING = {"value": [{"Ref_Key": "doc-out-1", "Склад_Key": "w-1"}]}
+OUTGOING_LINES = {
+    "value": [{"Ref_Key": "doc-out-1", "Номенклатура_Key": "n-1", "Количество": 30}]
 }
 
 
 def documents_handler(request: httpx.Request) -> httpx.Response:
-    """Поддельная 1С: справочники и документы, регистр остатков не опубликован."""
+    """Поддельная 1С: справочники и документы, регистр остатков не опубликован.
+
+    Табличные части — отдельными сущностями `_Товары`, как в настоящем OData:
+    `$expand=Товары` 1С отвечает 501.
+    """
     path = request.url.path
     if "AccumulationRegister" in path:
         return httpx.Response(404, text="not found")
@@ -151,8 +147,12 @@ def documents_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=NOMENCLATURE)
     if "Catalog_Склады" in path:
         return httpx.Response(200, json=WAREHOUSES)
+    if "Document_ПоступлениеТоваровУслуг_Товары" in path:
+        return httpx.Response(200, json=INCOMING_LINES)
     if "Document_ПоступлениеТоваровУслуг" in path:
         return httpx.Response(200, json=INCOMING)
+    if "Document_РеализацияТоваровУслуг_Товары" in path:
+        return httpx.Response(200, json=OUTGOING_LINES)
     if "Document_РеализацияТоваровУслуг" in path:
         return httpx.Response(200, json=OUTGOING)
     return httpx.Response(404, text="not found")
@@ -200,19 +200,51 @@ class DocumentStockTest(unittest.TestCase):
         self.assertEqual(by_sku["KR-001"], (Decimal("70"), "шт", "Основной склад"))
         self.assertEqual(by_sku["EL-001"], (Decimal("50"), "м", "Основной склад"))
 
+    def test_inline_tabular_part_still_works(self) -> None:
+        """Обычный ответ 1С: табличная часть уже внутри документа."""
+        incoming = {
+            "value": [
+                {
+                    "Ref_Key": "doc-in-1",
+                    "Склад_Key": "w-1",
+                    "Товары": [{"Номенклатура_Key": "n-1", "Количество": 40}],
+                }
+            ]
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if "Catalog_Номенклатура" in path:
+                return httpx.Response(200, json=NOMENCLATURE)
+            if "Catalog_Склады" in path:
+                return httpx.Response(200, json=WAREHOUSES)
+            if "Document_ПоступлениеТоваровУслуг_Товары" in path:
+                return httpx.Response(404)
+            if "Document_ПоступлениеТоваровУслуг" in path:
+                return httpx.Response(200, json=incoming)
+            return httpx.Response(404)
+
+        rows = client_with(handler).stock_from_documents()
+        self.assertEqual([(sku, Decimal(qty)) for sku, qty, _, _ in rows], [("KR-001", Decimal("40"))])
+
     def test_zero_balance_is_kept(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
-            if "Catalog_Номенклатура" in request.url.path:
+            path = request.url.path
+            if "Catalog_Номенклатура" in path:
                 return httpx.Response(200, json=NOMENCLATURE)
-            if "Catalog_Склады" in request.url.path:
+            if "Catalog_Склады" in path:
                 return httpx.Response(200, json=WAREHOUSES)
-            if "Document_ПоступлениеТоваровУслуг" in request.url.path:
+            if "Document_ПоступлениеТоваровУслуг_Товары" in path:
+                return httpx.Response(200, json=INCOMING_LINES)
+            if "Document_ПоступлениеТоваровУслуг" in path:
                 return httpx.Response(200, json=INCOMING)
-            if "Document_РеализацияТоваровУслуг" in request.url.path:
-                return httpx.Response(200, json={"value": [{"Товары": [
-                    {"Номенклатура_Key": "n-1", "Количество": 100},
-                    {"Номенклатура_Key": "n-2", "Количество": 50},
-                ]}]})
+            if "Document_РеализацияТоваровУслуг_Товары" in path:
+                return httpx.Response(200, json={"value": [
+                    {"Ref_Key": "doc-out-1", "Номенклатура_Key": "n-1", "Количество": 100},
+                    {"Ref_Key": "doc-out-1", "Номенклатура_Key": "n-2", "Количество": 50},
+                ]})
+            if "Document_РеализацияТоваровУслуг" in path:
+                return httpx.Response(200, json=OUTGOING)
             return httpx.Response(404)
 
         rows = client_with(handler).stock_from_documents()
@@ -555,7 +587,8 @@ class PricesFromOneCTest(unittest.TestCase):
         }
 
         def handler(request: httpx.Request) -> httpx.Response:
-            if "InformationRegister_ЦеныНоменклатуры" in request.url.path:
+            # Плоские записи регистра: отдельная сущность _RecordType.
+            if "InformationRegister_ЦеныНоменклатуры_RecordType" in request.url.path:
                 return httpx.Response(200, json=fixture)
             return base_handler(request)
 
@@ -564,6 +597,30 @@ class PricesFromOneCTest(unittest.TestCase):
         self.assertEqual(by_sku["KR-001"]["price"], "36")
         self.assertEqual(by_sku["KR-001"]["unit"], "шт")
         self.assertEqual(by_sku["EL-001"]["price"], "128")
+
+    def test_recorder_grouped_register_is_flattened(self) -> None:
+        """Без `_RecordType` записи лежат в RecordSet «шапки» регистратора."""
+        fixture = {
+            "value": [
+                {
+                    "Recorder": "doc-1",
+                    "RecordSet": [
+                        {"Номенклатура_Key": "n-1", "Цена": 34.5, "Period": "2026-01-01T00:00:00"},
+                    ],
+                }
+            ]
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if "InformationRegister_ЦеныНоменклатуры_RecordType" in path:
+                return httpx.Response(404, text="not found")
+            if "InformationRegister_ЦеныНоменклатуры" in path:
+                return httpx.Response(200, json=fixture)
+            return base_handler(request)
+
+        rows = client_with(handler).prices()
+        self.assertEqual([(row["sku"], row["price"]) for row in rows], [("KR-001", "34.5")])
 
     def test_empty_register_is_explained(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:

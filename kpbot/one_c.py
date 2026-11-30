@@ -543,6 +543,23 @@ class OneCClient:
             # молча обнулятся, и кабинет покажет «нет на складе» у всего.
             raise
 
+    def _document_lines(self, entity: str, limit: int = 1000) -> list[dict]:
+        """Табличная часть документа отдельной сущностью OData.
+
+        `$expand=Товары` 1С не поддерживает (501), поэтому строки читаются из
+        `<Документ>_Товары`; поле `Ref_Key` строки — ссылка на документ.
+        Раньше строки искались внутри шапки, и остатки по документам всегда
+        получались «документов нет».
+        """
+        try:
+            return self._json_all(
+                f"/{entity}_Товары", {"$format": "json", "$top": limit}
+            )
+        except OneCResponseError as exc:
+            if exc.status == 404:  # у документа нет такой табличной части
+                return []
+            raise
+
     def stock_from_documents(self, limit: int = 1000) -> list[tuple[str, str, str, str]]:
         """Остатки как «приход − расход» по документам.
 
@@ -559,13 +576,27 @@ class OneCClient:
 
         for entities, sign in ((INCOMING_DOCUMENTS, 1), (OUTGOING_DOCUMENTS, -1)):
             for entity in entities:
-                for document in self.documents(entity, limit):
+                documents = self.documents(entity, limit)
+                if not documents:
+                    continue
+                fallback: list[dict] | None = None
+                for document in documents:
                     items = _line_items(document)
+                    if not items:
+                        # Обычно 1С отдаёт табличную часть внутри документа; если
+                        # её нет — читаем отдельной сущностью `_Товары`.
+                        if fallback is None:
+                            fallback = self._document_lines(entity, limit)
+                        ref_key = _text(_exact(document, "ref_key"))
+                        items = [
+                            item
+                            for item in fallback
+                            if _text(_exact(item, "ref_key")) == ref_key
+                        ]
                     if not items:
                         continue
                     found = True
-                    warehouse_ref = _text(_exact(document, "склад_key", "склад"))
-                    warehouse = warehouses.get(warehouse_ref, "") or warehouse_ref
+                    doc_warehouse_ref = _text(_exact(document, "склад_key", "склад"))
                     for item in items:
                         ref = _text(_exact(item, "номенклатура_key", "номенклатура_ref"))
                         qty = _number(_exact(item, "количество", "quantity"))
@@ -575,9 +606,15 @@ class OneCClient:
                         if not sku:
                             # бывает, что табличная часть развёрнута: артикул рядом
                             sku = _text(_exact(item, "артикул", "sku")) or ref
-                            unit = unit or _text(_exact(item, "единицаизмерения", "единица", "unit"))
+                            unit = unit or _text(
+                                _exact(item, "единицаизмерения", "единица", "unit")
+                            )
                         if not sku:
                             continue
+                        warehouse_ref = (
+                            _text(_exact(item, "склад_key", "склад")) or doc_warehouse_ref
+                        )
+                        warehouse = warehouses.get(warehouse_ref, "") or warehouse_ref
                         totals[sku] = totals.get(sku, Decimal(0)) + qty * sign
                         units.setdefault(sku, unit)
                         if warehouse:
@@ -614,14 +651,41 @@ class OneCClient:
                 result.setdefault(sku, ref)
         return result
 
+    def _price_register_rows(self, limit: int) -> list[dict]:
+        """Записи регистра цен.
+
+        В конфигурациях, где регистр подчинён регистратору (Бухгалтерия 3.0),
+        OData отдаёт его «шапкой» с вложенным `RecordSet`, а плоские записи —
+        отдельной сущностью `_RecordType`. Раньше читалась только шапка, и
+        цены не находились никогда. Берём `_RecordType`; если её нет —
+        разворачиваем `RecordSet` вручную.
+        """
+        try:
+            return self._json_all(
+                "/InformationRegister_ЦеныНоменклатуры_RecordType",
+                {"$format": "json", "$top": limit},
+            )
+        except OneCResponseError as exc:
+            if exc.status != 404:  # сущности нет — регистр независимый
+                raise
+        grouped = self._json_all(
+            "/InformationRegister_ЦеныНоменклатуры", {"$format": "json", "$top": limit}
+        )
+        rows: list[dict] = []
+        for row in grouped:
+            if not isinstance(row, dict):
+                continue
+            records = row.get("RecordSet")
+            if isinstance(records, list):
+                rows.extend(item for item in records if isinstance(item, dict))
+        return rows
+
     def prices(self, limit: int = 5000) -> list[dict]:
         """Цены номенклатуры из регистра сведений: [{sku, name, unit, price}].
 
         Берём последнюю запись по каждой номенклатуре: регистр периодический.
         """
-        rows = self._json_all(
-            "/InformationRegister_ЦеныНоменклатуры", {"$format": "json", "$top": limit}
-        )
+        rows = self._price_register_rows(limit)
         latest: dict[str, tuple[str, str]] = {}
         for row in rows:
             if not isinstance(row, dict):
@@ -662,7 +726,7 @@ class OneCClient:
         probes = {
             "nomenclature": lambda: f"{len(self.nomenclature())} позиций",
             "prices": lambda: f"{len(self.prices())} цен",
-            "stock": lambda: f"{len(self.stock())} строк остатков",
+            "stock": lambda: f"{len(self.stock_auto())} строк остатков",
             "warehouses": lambda: f"{len(self.warehouses())} складов",
         }
         for name, probe in probes.items():
