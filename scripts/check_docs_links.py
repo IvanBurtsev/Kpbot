@@ -58,7 +58,7 @@ def check(fix: bool) -> int:
         text = path.read_text(encoding="utf-8")
         changed = False
 
-        def handle(match: re.Match) -> str:
+        def handle(match: re.Match, path=path) -> str:
             nonlocal broken, rewritten, changed
             target = match.group(1)
             if target.startswith(EXTERNAL):

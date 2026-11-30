@@ -351,7 +351,7 @@ def _csv_text(data: bytes) -> str:
 
     lines: list[str] = []
     for row in data_rows[:MAX_ATTACHMENT_ROWS]:
-        def cell(index: int | None) -> str:
+        def cell(index: int | None, row=row) -> str:
             if index is None or index >= len(row):
                 return ""
             return str(row[index]).strip()

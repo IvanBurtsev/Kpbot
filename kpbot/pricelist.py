@@ -487,7 +487,7 @@ def load_price_items_report(
                 skipped_rows += 1
             continue
 
-        def cell(key: str) -> str:
+        def cell(key: str, row=row) -> str:
             index = columns.get(key, -1)
             if index < 0 or index >= len(row):
                 return ""
