@@ -2,15 +2,18 @@
 
 > **Статус на 01.12.2026:** смена тотальной проверки прошла на копии базы:
 > **204 ячейки / 41 страница, 0 провалов, 0 пропусков**, smoke стенда **8/8**,
-> тестов **786**, `check_docs_links` — 0 сломано. Исправлены B-039 (кабель
-> «3х2,5») и B-040 (вход в кабинет без ссылки), B-041 (paused → 403).
+> тестов **797**, `check_docs_links` — 57 файлов, 0 сломано. Исправлены B-039
+> (кабель «3х2,5»), B-040 (вход в кабинет без ссылки), B-041 (paused → 403),
+> B-043 (`1c-setup` не ждёт ввод вне терминала), B-044 (Chrome под root).
 > Прод развёрнут на текущий `HEAD`: health ok, **doctor 0/0**, 4 таймера,
-> `journalctl -p err` пуст, серверные тесты **786 OK**, smoke **8/8**.
-> Отчёт — [AUDIT_FULL_2026-12-01](audits/AUDIT_FULL_2026-12-01.md).
-> **Осталось:** TG/MAX живьём (нет тестового чата), удаление счёта в 1С
-> (нет прав у `kpbot`), полная прод-матрица с ролью admin (Chrome под root).
+> `journalctl -p err` пуст, серверные тесты **797 OK**, smoke **8/8**,
+> прод-матрица аноним + admin — **148/0/5**.
+> Отчёт — [AUDIT_FULL_2026-12-01](audits/AUDIT_FULL_2026-12-01.md) (§11 —
+> дополнение смены).
+> **Осталось внешнее:** TG/MAX живьём (нет тестового чата), удаление счёта в
+> 1С (нет прав у `kpbot`, B-042), 152-ФЗ и живая передача копии человеку.
 > Живой Rambler проверен через `mail-preview` (3/3 строки). Ниже сохранено
-> историческое ТЗ; актуальные остатки — в отчёте §6 и [BUGS.md](audits/BUGS.md).
+> историческое ТЗ; актуальные остатки — в отчёте §11 и [BUGS.md](audits/BUGS.md).
 
 **Следующему агенту:** [NEXT_AGENT.md](NEXT_AGENT.md) — что уже закрыто,
 что осталось (1С-счёт, TG/MAX, прод-матрица, `1c-setup`) и с чего начать.
@@ -22,7 +25,7 @@
 
 **Дата передачи:** 01.12.2026 · **Коммит:** текущий `HEAD` (сверь `git log -1`) · **Ветка:** `main` ·
 **Сервер:** `45.152.202.114`, `/opt/kpbot` — развёрнут текущий `HEAD`, health ok,
-`doctor` 0/0, 4 таймера · **Тесты:** 786 OK локально и на сервере ·
+`doctor` 0/0, 4 таймера · **Тесты:** 797 OK локально и на сервере ·
 **Тесты-файл:** `tests/`
 
 Это ТЗ следующей смены. Читать вместе с [HANDOVER.md](HANDOVER.md) версии 2
@@ -31,7 +34,7 @@
 
 ---
 
-## 0. Актуальный статус и остатки (дописано 29.11.2026, 23:30)
+## 0. Статус на 29.11.2026 (история; актуальное — в блоке выше)
 
 **Коммит:** `27db7f3` · локально = `origin/main` = сервер · дерево чистое.
 **Тесты:** 778 OK локально и на сервере. **Сервер:** `active`, health
@@ -81,7 +84,7 @@
 ```powershell
 cd C:\WORK\777
 git status && git log -1 --oneline
-python -m unittest discover -s tests          # 778 OK
+python -m unittest discover -s tests          # 797 OK
 python scripts/check_docs_links.py            # 0 сломано
 ```
 
@@ -97,7 +100,7 @@ journalctl -u kpbot --since '24 hours ago' -p err --no-pager | tail
 ```
 
 Ожидание: local = `origin/main` = сервер; health ok; 4 таймера; doctor
-0 ошибок / 1 предупреждение.
+0 ошибок / 0 предупреждений.
 
 ---
 
@@ -127,7 +130,7 @@ journalctl -u kpbot --since '24 hours ago' -p err --no-pager | tail
 Инструменты, которые уже есть и которыми надо пользоваться:
 
 ```powershell
-python -m unittest discover -s tests                       # 778 OK
+python -m unittest discover -s tests                       # 797 OK
 python scripts/check_docs_links.py                         # 0 сломано
 python scripts/e2e/pass.py --url … --scenario matrix|demo|setup|ops|admin|cabinet|all
 python scripts/doctor.py
@@ -287,7 +290,7 @@ python -m kpbot.cli serve --port 8010
    сессии в репозиторий не записывать.
 2. Работать только на копии базы в `.tmp/`; копию с данными после аудита
    удалять.
-3. Смена заканчивается зелёным репозиторием: 778+ теста, 0 сломанных ссылок,
+3. Смена заканчивается зелёным репозиторием: 797+ тестов, 0 сломанных ссылок,
    smoke 8/8, health ok, выкат.
 4. Не переписывать историю git; старый пароль 1С обезврежен сменой пароля.
 5. Не добавлять функции вне `ROADMAP.md`; не менять мобильные CSS-правила без
@@ -304,7 +307,7 @@ python -m kpbot.cli serve --port 8010
 cd C:\WORK\777
 git status && git log -1 --oneline
 google-chrome --version   # или системный Chrome
-python -m unittest discover -s tests        # 778 OK
+python -m unittest discover -s tests        # 797 OK
 python scripts/check_docs_links.py          # 0 сломано
 ```
 
@@ -321,7 +324,7 @@ journalctl -u kpbot --since '24 hours ago' -p err --no-pager | tail
 
 Ожидание: local = origin/main = сервер (сверь `git log -1 --oneline`); дерево
 чистое; 4 таймера;
-health ok; doctor 0 ошибок / 1 предупреждение. Сервер: root по паролю, файл с
+health ok; doctor 0 ошибок / 0 предупреждений. Сервер: root по паролю, файл с
 паролем после работы удалять.
 
 ---
