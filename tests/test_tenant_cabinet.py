@@ -64,6 +64,23 @@ class TenantCabinetTest(unittest.TestCase):
         self.assertEqual(page.status_code, 404)
         self.assertIn("не найден", page.text)
 
+    def test_paused_tenant_is_403_not_404(self) -> None:
+        registry.set_status(self.tenant["id"], "paused")
+        page = self.client.get(f"/cabinet/login?t={self.tenant['id']}")
+        self.assertEqual(page.status_code, 403)
+        self.assertIn("приостановлен", page.text)
+        # POST по прямой ссылке тоже объясняет паузу, а не «не найдено».
+        response = self.client.post(
+            "/cabinet/login",
+            data={
+                "email": self.user["email"],
+                "password": self.password,
+                "tenant": self.tenant["id"],
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("приостановлен", response.text)
+
     def test_logout_clears_client_tenant_cookie(self) -> None:
         self.client.post(
             "/cabinet/login",

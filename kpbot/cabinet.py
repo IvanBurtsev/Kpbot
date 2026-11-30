@@ -208,12 +208,29 @@ def _fmt(value: object) -> Decimal:
 # ---------- вход ----------
 
 
-def _resolve_tenant(code: str) -> dict | None:
-    """Клиент поставщика по коду из ссылки `/cabinet/login?t=<код>`."""
+def _tenant_by_code(code: str) -> dict | None:
     code = (code or "").strip()
     if not code:
         return None
-    tenant = get_registry(settings).get(code)
+    return get_registry(settings).get(code)
+
+
+def _paused_tenant(code: str) -> dict | None:
+    """Существующий, но приостановленный клиент: для него нужен 403, не 404.
+
+    404 оставляем только для неизвестного кода: приостановленный кабинет — это
+    не «страница не найдена», человеку нужно сказать, что доступ выключен
+    поставщиком, иначе он ищет ошибку в ссылке.
+    """
+    tenant = _tenant_by_code(code)
+    if tenant and tenant["status"] != "active" and Path(tenant["db_path"]).exists():
+        return tenant
+    return None
+
+
+def _resolve_tenant(code: str) -> dict | None:
+    """Клиент поставщика по коду из ссылки `/cabinet/login?t=<код>`."""
+    tenant = _tenant_by_code(code)
     if not tenant or tenant["status"] != "active":
         return None
     path = Path(tenant["db_path"])
@@ -269,16 +286,21 @@ def login_form(request: Request, flash: str = "", t: str = ""):
     if _user(request) is not None:
         return RedirectResponse("/cabinet", status_code=status.HTTP_303_SEE_OTHER)
     tenant = _resolve_tenant(t) if t else None
+    paused = _paused_tenant(t) if (t and tenant is None) else None
     return _page(
         request,
         "cabinet/login.html",
-        code=404 if (t and tenant is None) else 200,
+        code=403 if paused else (404 if (t and tenant is None) else 200),
         flash=flash[:200],
         user=None,
         company=None,
         tenant_code=tenant["id"] if tenant else "",
-        tenant_name=tenant["name"] if tenant else "",
-        error="" if (not t or tenant) else "кабинет не найден или приостановлен",
+        tenant_name=(tenant or paused)["name"] if (tenant or paused) else "",
+        error=(
+            "доступ клиента приостановлен, обратитесь к поставщику"
+            if paused
+            else ("" if (not t or tenant) else "кабинет не найден")
+        ),
     )
 
 
@@ -300,15 +322,20 @@ async def login(request: Request):
     tenant_code = str(form.get("tenant", "")).strip()
     tenant = _resolve_tenant(tenant_code) if tenant_code else None
     if tenant_code and tenant is None:
+        paused = _paused_tenant(tenant_code)
         return _page(
             request,
             "cabinet/login.html",
-            code=404,
-            error="кабинет не найден или приостановлен",
+            code=403 if paused else 404,
+            error=(
+                "доступ клиента приостановлен, обратитесь к поставщику"
+                if paused
+                else "кабинет не найден"
+            ),
             user=None,
             company=None,
             tenant_code="",
-            tenant_name="",
+            tenant_name=paused["name"] if paused else "",
         )
 
     # Код из ссылки важнее куки: поставщик мог прислать вход в другой кабинет.
