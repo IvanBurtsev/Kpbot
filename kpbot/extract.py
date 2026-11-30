@@ -240,6 +240,17 @@ def _split_commas(segment: str) -> list[str]:
     parts: list[str] = []
     start = 0
     for match in _COMMA.finditer(segment):
+        # «Кабель ВВГнг 3х2,5 — 5 м»: запятая внутри размера — десятичная, а не
+        # разделитель списка. Без этого строка резалась на «3х2» и «5 — 5 м»,
+        # и кабель с сечением через запятую молча пропадал из заявки.
+        if (
+            match.group(0) == ","
+            and match.start() > 0
+            and match.end() < len(segment)
+            and segment[match.start() - 1].isdigit()
+            and segment[match.end()].isdigit()
+        ):
+            continue
         before = segment[start : match.start()]
         after = segment[match.end() :]
         quantity_after = _QTY_UNIT.match(after) is not None

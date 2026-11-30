@@ -46,6 +46,15 @@ class CommaBeforeQuantityTest(unittest.TestCase):
         self.assertEqual(str(lines[0].qty), "3.000")
         self.assertEqual(lines[0].unit, "м")
 
+    def test_decimal_comma_in_cable_size_is_not_a_list_separator(self) -> None:
+        # «3х2,5» — сечение кабеля. Запятая здесь десятичная, а не между
+        # позициями: иначе строка режется и кабель выпадает из заявки.
+        lines = _extract("Кабель ВВГнг 3х2,5 — 5 м")
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0].raw_text, "Кабель ВВГнг 3х2,5")
+        self.assertEqual(str(lines[0].qty), "5.000")
+        self.assertEqual(lines[0].unit, "м")
+
     def test_real_list_of_two_items_still_splits(self) -> None:
         lines = _extract("уголок 50х50, 200 шт, саморез 4.2х75, 5 уп")
         self.assertEqual(
