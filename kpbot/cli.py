@@ -1794,7 +1794,7 @@ def cmd_mail_preview(args: argparse.Namespace) -> int:
     store = Store(settings.db_path)
     pipeline = Pipeline(store, settings)
     pipeline.ensure_price_list()
-    index = pipeline.price_index()
+    pipeline.price_index()  # прогреваем кэш индекса
 
     try:
         messages = _mailbox().fetch_recent(

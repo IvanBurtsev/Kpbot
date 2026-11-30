@@ -1142,7 +1142,6 @@ def ui_prices(request: Request, q: str = "", flash: str = "", error: str = "", w
     """Прайс: сколько позиций, когда обновляли, поиск и загрузка файла."""
     if not is_authenticated(request):
         return login_redirect(request)
-    user = current_user(request)
     items = store.price_items()
     # «ё» и «е» — одна буква для поиска: иначе «елка» не находит «Ёлку».
     # Длина ограничена как в очереди заявок: адрес с запросом на килобайты

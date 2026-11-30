@@ -1344,7 +1344,6 @@ def order_doc(request: Request, order_id: str, kind: str):
         snapshot = {line["sku"]: line for line in quote.get("lines", [])}
         built: list[dict] = []
         for line in order["lines"]:
-            qty = _fmt(line.get("qty")) or Decimal("1")
             snap = snapshot.get(line["sku"])
             net = vat = Decimal("0")
             net_price = _fmt(line.get("price"))
