@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>kpbot — одностраничник</title>
+<style>
+  @page{size:A4; margin:0}
+  *{box-sizing:border-box}
+  body{margin:0; background:#fff; color:#0b1220; font:12px/1.45 "Segoe UI",system-ui,Arial,sans-serif}
+  .page{width:210mm; height:297mm; padding:14mm 14mm 10mm; display:flex; flex-direction:column; gap:6mm}
+  .top{display:flex; align-items:center; justify-content:space-between}
+  .logo{display:flex; align-items:center; gap:8px; font-weight:800; font-size:20px}
+  .logo i{width:28px; height:28px; border-radius:8px; background:#f2c14e; color:#0b1220; display:grid; place-items:center; font-style:normal; font-weight:900}
+  .tag{color:#64748b; font-size:11px; text-align:right}
+  h1{margin:2mm 0 0; font-size:27px; line-height:1.12; letter-spacing:-.02em}
+  .lead{color:#334155; font-size:13px; margin-top:2mm; max-width:165mm}
+  .cols{display:grid; grid-template-columns:1.05fr .95fr; gap:7mm; margin-top:1mm}
+  h2{font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:#b45309; margin:0 0 2mm}
+  ul{margin:0; padding:0; list-style:none; display:grid; gap:1.6mm}
+  ul li{position:relative; padding-left:5mm; color:#1e293b}
+  ul li::before{content:""; position:absolute; left:0; top:1.1mm; width:2.6mm; height:2.6mm; border-radius:1mm; background:#16a34a}
+  .shot{border:1px solid #e2e8f0; border-radius:3mm; overflow:hidden; background:#f8fafc}
+  .shot img{display:block; width:100%; height:auto}
+  .shot figcaption{font-size:10px; color:#64748b; padding:1.5mm 2mm}
+  .facts{display:grid; grid-template-columns:repeat(3,1fr); gap:4mm; margin-top:1mm}
+  .fact{border:1px solid #e2e8f0; border-radius:3mm; padding:3mm}
+  .fact b{display:block; font-size:17px; color:#b45309; letter-spacing:-.02em}
+  .fact span{display:block; color:#334155; margin-top:1mm}
+  .fact small{display:block; color:#64748b; font-size:9.5px; margin-top:1.2mm}
+  .steps{display:grid; grid-template-columns:repeat(3,1fr); gap:4mm}
+  .step{border-left:3px solid #f2c14e; padding-left:3mm}
+  .step b{color:#b45309; font-size:10px; letter-spacing:.1em; text-transform:uppercase}
+  .step h3{margin:1mm 0 0; font-size:13px}
+  .step p{margin:1mm 0 0; color:#475569; font-size:11px}
+  .foot{margin-top:auto; border-top:1px solid #e2e8f0; padding-top:3mm; display:flex; justify-content:space-between; align-items:flex-end; gap:6mm}
+  .contacts{font-size:11px; color:#334155}
+  .contacts b{display:block; font-size:13px; color:#0b1220; margin-bottom:1mm}
+  .note{color:#64748b; font-size:9.5px; max-width:90mm; text-align:right}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="top">
+    <div class="logo"><i>k</i>kpbot</div>
+    <div class="tag">Заявка из письма → КП → счёт в 1С<br>версия 0.2.1 · пилот</div>
+  </div>
+
+  <h1>Письмо с заявкой превращается в КП и счёт в 1С</h1>
+  <p class="lead">Сервис для оптовых поставщиков: разбирает письмо, сверяет позиции с прайсом 1С, считает НДС и готовит КП, счёт и УПД. Клиенту уходит только то, что одобрил человек.</p>
+
+  <div class="cols">
+    <div>
+      <h2>Что делает</h2>
+      <ul>
+        <li>Разбирает письмо и вложения: .eml, .txt, XLSX, DOCX, PDF, CSV</li>
+        <li>Сверяет позиции с прайсом 1С: артикул, цена, остаток, единица</li>
+        <li>Считает НДС построчно (22/10/7/5/0 %), округление до копейки</li>
+        <li>Готовит КП в HTML, DOCX и PDF</li>
+        <li>Создаёт и проводит счёт в 1С по OData</li>
+        <li>Ведёт кабинет покупателя: каталог, корзина, заказы, документы</li>
+        <li>Присылает уведомления в Telegram и MAX</li>
+        <li>Хранит журнал: кто, что и когда менял</li>
+      </ul>
+    </div>
+    <figure class="shot" style="margin:0">
+      <img src="assets/zayavka-crop.png" alt="Карточка заявки в kpbot">
+      <figcaption>Карточка заявки: письмо, разбор строк, расчёт и суммы с НДС</figcaption>
+    </figure>
+  </div>
+
+  <div class="facts">
+    <div class="fact"><b>3 из 3</b><span>строк живого письма разобрано автоматически</span><small>Rambler, папка kpbot, 30.11.2026</small></div>
+    <div class="fact"><b>148 / 0</b><span>проверок интерфейса на проде без провалов</span><small>браузерная матрица, 01.12.2026</small></div>
+    <div class="fact"><b>2 470,50 ₽</b><span>счёт создан и проведён в 1С, НДС 22 %</span><small>живая 1С:Fresh, 30.11.2026</small></div>
+  </div>
+
+  <div class="cols" style="align-items:start">
+    <figure class="shot" style="margin:0">
+      <img src="assets/kp-crop.png" alt="Коммерческое предложение с НДС 22 %">
+      <figcaption>КП: цены и НДС считает код по прайсу, а не языковая модель</figcaption>
+    </figure>
+    <figure class="shot" style="margin:0">
+      <img src="assets/invoice-crop.png" alt="Счёт, созданный и проведённый в 1С">
+      <figcaption>Счёт в 1С: документ создан и проведён, без повторного ввода</figcaption>
+    </figure>
+  </div>
+
+  <h2 style="margin-top:1mm">Как внедряем</h2>
+  <div class="steps">
+    <div class="step"><b>День</b><h3>Установка</h3><p>Ставим на ваш сервер, подключаем почту и 1С, загружаем прайс.</p></div>
+    <div class="step"><b>Неделя</b><h3>Настройка</h3><p>Реквизиты, шаблон КП, права ролей, обучение менеджеров.</p></div>
+    <div class="step"><b>4 недели</b><h3>Пилот</h3><p>Считаем заявки, время на КП и долю строк без человека.</p></div>
+  </div>
+
+  <div class="foot">
+    <div class="contacts">
+      <b>Показать демо 15 минут</b>
+      krzkrzkrzkrzkrzkrzkrz@gmail.com · MAX: @se15078947<br>
+      Telegram — по запросу
+    </div>
+    <div class="note">Скриншоты — из демо-базы, интерфейс настоящий. Время на КП «до/после» и долю строк без человека покажем после пилота на ваших письмах.</div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kpbot — письмо с заявкой превращается в КП и счёт в 1С</title>
+<meta name="description" content="Сервис для оптовиков: разбирает письмо с заявкой, сверяет позиции с прайсом 1С, считает НДС и готовит КП, счёт и УПД. Отправка клиенту — после одобрения человеком.">
+<meta name="theme-color" content="#0b1220">
+<meta property="og:type" content="website">
+<meta property="og:title" content="kpbot — заявка из письма в КП и счёт 1С">
+<meta property="og:description" content="Разбор письма, сверка с прайсом, расчёт с НДС 22 %, документы и счёт в 1С. Отправка после одобрения.">
+<meta property="og:image" content="assets/zayavka-crop.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1220'/%3E%3Ctext x='32' y='44' font-family='Segoe UI,Arial' font-size='34' font-weight='700' fill='%23f2c14e' text-anchor='middle'%3Ek%3C/text%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg:#0b1220; --bg2:#0f1a2e; --panel:#111d33; --line:#1e2b45;
+    --text:#e8eef8; --muted:#94a3b8; --gold:#f2c14e; --blue:#1d4ed8; --ok:#34d399;
+    --radius:16px; --max:1120px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font:16px/1.6 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:inherit}
+  .wrap{max-width:var(--max); margin:0 auto; padding:0 24px}
+  img{max-width:100%}
+  .hero>*,.grid-3>*,.steps>*,.facts>*,.timeline>*,.cols>*{min-width:0}
+  .eyebrow{color:var(--gold); font-size:13px; font-weight:700; letter-spacing:.14em; text-transform:uppercase; margin:0 0 14px}
+  h1,h2,h3{margin:0; line-height:1.15; letter-spacing:-.02em}
+  h1{font-size:clamp(32px,4.6vw,56px); font-weight:800}
+  h2{font-size:clamp(24px,3vw,36px); font-weight:750}
+  h3{font-size:18px; font-weight:700}
+  p{margin:0}
+  .lead{color:#b9c6da; font-size:clamp(16px,1.5vw,19px); max-width:56ch}
+  section{padding:88px 0; border-top:1px solid var(--line)}
+  section:first-of-type{border-top:0}
+
+  /* header */
+  header{position:sticky; top:0; z-index:20; background:rgba(11,18,32,.86); backdrop-filter:blur(8px); border-bottom:1px solid var(--line)}
+  .bar{display:flex; align-items:center; gap:28px; height:68px}
+  .logo{display:flex; align-items:center; gap:10px; font-weight:800; font-size:20px; text-decoration:none}
+  .logo i{width:30px; height:30px; border-radius:9px; background:var(--gold); color:#0b1220; display:grid; place-items:center; font-style:normal; font-weight:900}
+  nav{display:flex; gap:22px; margin-left:auto}
+  nav a{color:var(--muted); text-decoration:none; font-size:14px}
+  nav a:hover{color:var(--text)}
+  .btn{display:inline-flex; align-items:center; justify-content:center; gap:10px; padding:13px 22px; border-radius:12px; font-weight:700; text-decoration:none; border:1px solid transparent; transition:transform .15s ease, background .15s ease}
+  .btn:hover{transform:translateY(-1px)}
+  .btn-gold{background:var(--gold); color:#0b1220}
+  .btn-ghost{border-color:#2a3a58; color:var(--text); background:transparent}
+  .btn-ghost:hover{background:#16233c}
+  .btn-sm{padding:10px 16px; font-size:14px}
+  .header-cta{margin-left:8px}
+
+  /* hero */
+  .hero{display:grid; grid-template-columns:1.08fr .92fr; gap:56px; align-items:center; padding:80px 0 72px}
+  .hero .lead{margin-top:22px}
+  .hero-actions{display:flex; flex-wrap:wrap; gap:12px; margin-top:30px}
+  .hero-note{margin-top:18px; color:var(--muted); font-size:14px}
+  .shot{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; box-shadow:0 30px 80px rgba(0,0,0,.45)}
+  .shot-bar{display:flex; align-items:center; gap:6px; padding:11px 14px; background:#0e1930; border-bottom:1px solid var(--line)}
+  .shot-bar span{width:10px; height:10px; border-radius:50%; background:#2a3a58}
+  .shot-bar em{margin-left:10px; font-style:normal; color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .shot img{display:block; width:100%; height:auto}
+  .shot.tall img{max-height:520px; object-fit:cover; object-position:top}
+
+  /* screens */
+  .grid-3{display:grid; grid-template-columns:repeat(3,1fr); gap:22px; margin-top:36px}
+  .card{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; display:flex; flex-direction:column}
+  .card img{display:block; width:100%; height:210px; object-fit:cover; object-position:top; border-bottom:1px solid var(--line)}
+  .card .body{padding:18px 20px 22px}
+  .card p{color:var(--muted); font-size:14px; margin-top:8px}
+  .disclaimer{margin-top:18px; color:#7f8ca1; font-size:13px}
+
+  /* steps */
+  .steps{display:grid; grid-template-columns:repeat(4,1fr); gap:18px; margin-top:36px; counter-reset:step}
+  .step{position:relative; padding:26px 22px 24px; background:var(--bg2); border:1px solid var(--line); border-radius:var(--radius)}
+  .step::before{counter-increment:step; content:counter(step); position:absolute; top:-16px; left:22px; width:32px; height:32px; border-radius:10px; background:var(--gold); color:#0b1220; font-weight:800; display:grid; place-items:center; font-size:15px}
+  .step h3{margin-top:6px; font-size:16px}
+  .step p{color:var(--muted); font-size:14px; margin-top:8px}
+
+  /* audience */
+  .cols{display:grid; grid-template-columns:1fr 1fr; gap:40px; margin-top:34px}
+  ul.checks{list-style:none; padding:0; margin:0; display:grid; gap:12px}
+  ul.checks li{position:relative; padding-left:30px; color:#c7d3e4}
+  ul.checks li::before{content:""; position:absolute; left:0; top:6px; width:16px; height:16px; border-radius:5px; background:var(--ok); opacity:.9}
+  ul.checks.neg li::before{background:#ef6b6b; opacity:.75}
+  .panel{background:var(--bg2); border:1px solid var(--line); border-radius:var(--radius); padding:26px}
+  .panel h3{margin-bottom:14px; color:var(--gold); font-size:14px; letter-spacing:.12em; text-transform:uppercase}
+
+  /* facts */
+  .facts{display:grid; grid-template-columns:repeat(3,1fr); gap:18px; margin-top:34px}
+  .fact{background:var(--bg2); border:1px solid var(--line); border-radius:var(--radius); padding:26px 24px}
+  .fact b{display:block; font-size:clamp(26px,3vw,34px); font-weight:800; color:var(--gold); letter-spacing:-.02em}
+  .fact span{display:block; color:#c7d3e4; margin-top:8px}
+  .fact small{display:block; color:var(--muted); margin-top:10px; font-size:12px}
+
+  /* rollout */
+  .timeline{display:grid; grid-template-columns:repeat(3,1fr); gap:18px; margin-top:34px}
+  .tl{background:var(--bg2); border:1px solid var(--line); border-radius:var(--radius); padding:24px}
+  .tl b{color:var(--gold); font-size:13px; letter-spacing:.12em; text-transform:uppercase}
+  .tl h3{margin-top:10px; font-size:17px}
+  .tl p{color:var(--muted); font-size:14px; margin-top:8px}
+  .included{margin-top:18px; display:grid; grid-template-columns:1fr 1fr; gap:12px 26px; list-style:none; padding:0}
+  .included li{position:relative; padding-left:26px; color:#c7d3e4; font-size:15px}
+  .included li::before{content:"—"; position:absolute; left:0; color:var(--gold)}
+
+  /* cta */
+  .cta{background:linear-gradient(160deg,#13203a 0%,#0d1729 100%); border:1px solid var(--line); border-radius:24px; padding:clamp(32px,5vw,56px); text-align:center; margin:88px 0}
+  .cta h2{max-width:20ch; margin:0 auto}
+  .cta p{color:#b9c6da; margin:18px auto 0; max-width:52ch}
+  .cta-actions{display:flex; flex-wrap:wrap; gap:12px; justify-content:center; margin-top:30px}
+  .contacts{display:flex; flex-wrap:wrap; gap:22px; justify-content:center; margin-top:24px; color:var(--muted); font-size:14px}
+  .contacts a{color:var(--text); text-decoration:none; border-bottom:1px solid #2a3a58}
+  .contacts a:hover{border-color:var(--gold)}
+
+  footer{border-top:1px solid var(--line); padding:30px 0 40px; color:#7f8ca1; font-size:13px}
+  .foot{display:flex; flex-wrap:wrap; gap:14px; align-items:center; justify-content:space-between}
+
+  @media (max-width:960px){
+    .hero{grid-template-columns:1fr; gap:36px; padding:56px 0}
+    .grid-3,.steps,.facts,.timeline{grid-template-columns:1fr 1fr}
+    .cols{grid-template-columns:1fr}
+    .included{grid-template-columns:1fr}
+    nav{display:none}
+  }
+  @media (max-width:640px){
+    section{padding:64px 0}
+    .grid-3,.steps,.facts,.timeline{grid-template-columns:1fr}
+    .card img{height:180px}
+    .header-cta{display:none}
+  }
+  @media print{
+    header,.cta-actions,.contacts{display:none}
+    body{background:#fff; color:#111}
+    section{border-color:#ddd; padding:24px 0}
+    .shot,.card,.fact,.step,.tl,.panel,.cta{background:#fff; border-color:#ddd; box-shadow:none}
+    .lead,.card p,.step p,.tl p,.fact small{color:#444}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap bar">
+    <a class="logo" href="#top"><i>k</i>kpbot</a>
+    <nav>
+      <a href="#look">Как выглядит</a>
+      <a href="#how">Как работает</a>
+      <a href="#who">Кому</a>
+      <a href="#facts">Факты</a>
+      <a href="#rollout">Внедрение</a>
+    </nav>
+    <a class="btn btn-gold btn-sm header-cta" href="mailto:krzkrzkrzkrzkrzkrzkrz@gmail.com?subject=kpbot%3A%20демо%2015%20минут">Демо 15 минут</a>
+  </div>
+</header>
+
+<main id="top">
+  <div class="wrap">
+    <div class="hero">
+      <div>
+        <p class="eyebrow">Для оптовых поставщиков на 1С</p>
+        <h1>Письмо с заявкой превращается в КП и счёт в 1С</h1>
+        <p class="lead">Сервис разбирает письмо, сверяет позиции с вашим прайсом, считает НДС и готовит документы. Клиенту уходит только то, что вы одобрили.</p>
+        <div class="hero-actions">
+          <a class="btn btn-gold" href="mailto:krzkrzkrzkrzkrzkrzkrz@gmail.com?subject=kpbot%3A%20демо%2015%20минут&body=Здравствуйте!%20Хочу%20посмотреть%20демо%20kpbot.%20Удобное%20время%3A%20">Показать демо 15 минут</a>
+          <a class="btn btn-ghost" href="#look">Как это выглядит</a>
+        </div>
+        <p class="hero-note">Без регистрации и форм: письмо или сообщение — договоримся о времени.</p>
+      </div>
+      <div class="shot tall">
+        <div class="shot-bar"><span></span><span></span><span></span><em>kpbot · карточка заявки</em></div>
+        <img src="assets/zayavka-crop.png" alt="Карточка заявки: письмо клиента, расчёт по прайсу и суммы с НДС" width="1600" height="1250">
+      </div>
+    </div>
+  </div>
+
+  <section id="look">
+    <div class="wrap">
+      <p class="eyebrow">Что видит менеджер</p>
+      <h2>Три экрана вместо ручной работы</h2>
+      <p class="lead" style="margin-top:16px">Заявка собирается из письма, КП считается по прайсу, счёт уходит в 1С. Ниже — реальные экраны сервиса.</p>
+      <div class="grid-3">
+        <div class="card">
+          <img src="assets/zayavka-crop.png" alt="Карточка заявки с позициями и расчётом" loading="lazy" width="1600" height="1250">
+          <div class="body">
+            <h3>Заявка</h3>
+            <p>Письмо, вложения и разобранные строки. «Похоже» и «не найдено» подсвечены — их правит человек.</p>
+          </div>
+        </div>
+        <div class="card">
+          <img src="assets/kp-crop.png" alt="Коммерческое предложение с ценами, НДС 22 % и итогом" loading="lazy" width="1600" height="510">
+          <div class="body">
+            <h3>Коммерческое предложение</h3>
+            <p>HTML, DOCX и PDF. Цены и НДС считает код по прайсу, а не языковая модель.</p>
+          </div>
+        </div>
+        <div class="card">
+          <img src="assets/invoice-crop.png" alt="Счёт, созданный и проведённый в 1С" loading="lazy" width="1200" height="430">
+          <div class="body">
+            <h3>Счёт в 1С</h3>
+            <p>Документ создаётся и проводится в 1С по OData — без повторного ввода руками.</p>
+          </div>
+        </div>
+      </div>
+      <p class="disclaimer">Скриншоты — из демо-базы сервиса. Суммы и контрагенты демонстрационные, интерфейс настоящий.</p>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="wrap">
+      <p class="eyebrow">Конвейер</p>
+      <h2>Четыре шага, один человек в конце</h2>
+      <div class="steps">
+        <div class="step">
+          <h3>Письмо</h3>
+          <p>Приходит на почту или загружается файлом: .eml, .txt, вложения Excel, Word, PDF, CSV.</p>
+        </div>
+        <div class="step">
+          <h3>Разбор и сверка</h3>
+          <p>Позиции извлекаются и сопоставляются с прайсом 1С: артикул, цена, остаток, единица.</p>
+        </div>
+        <div class="step">
+          <h3>Одобрение</h3>
+          <p>Менеджер проверяет строки и суммы, правит при необходимости и нажимает «Отправить».</p>
+        </div>
+        <div class="step">
+          <h3>Счёт в 1С</h3>
+          <p>Документ создаётся и проводится в базе. Клиент получает КП, а вы — готовый счёт.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="who">
+    <div class="wrap">
+      <p class="eyebrow">Кому подходит</p>
+      <h2>Опт, где заявки приходят почтой</h2>
+      <div class="cols">
+        <div class="panel">
+          <h3>Подходит</h3>
+          <ul class="checks">
+            <li>Оптовая торговля: стройматериалы, крепёж, электрика, инженерные системы</li>
+            <li>3–15 менеджеров, 100–1000 писем с заявками в месяц</li>
+            <li>Учёт в 1С:Бухгалтерия 3.0 или 1С:УТ, прайс ведётся в 1С</li>
+            <li>КП и счета готовятся вручную в Excel и Word</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>Не подходит</h3>
+          <ul class="checks neg">
+            <li>Розница и маркетплейсы: там другой поток и другие документы</li>
+            <li>Нет 1С — теряется половина смысла: прайс, остатки, счёт</li>
+            <li>Самописная конфигурация 1С без OData: нужно отдельное внедрение</li>
+            <li>Нужна автоотправка без человека — у нас сознательно нет</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="facts">
+    <div class="wrap">
+      <p class="eyebrow">Проверено, а не обещано</p>
+      <h2>Цифры, за которые отвечаем</h2>
+      <div class="facts">
+        <div class="fact">
+          <b>3 из 3</b>
+          <span>строк живого письма разобрано автоматически</span>
+          <small>Письмо из Rambler, папка kpbot, 30.11.2026</small>
+        </div>
+        <div class="fact">
+          <b>148 / 0</b>
+          <span>проверок интерфейса на проде — без провалов</span>
+          <small>Браузерная матрица, 01.12.2026</small>
+        </div>
+        <div class="fact">
+          <b>2 470,50 ₽</b>
+          <span>счёт создан и проведён в 1С, НДС 22 %</span>
+          <small>Живая 1С:Fresh, 30.11.2026</small>
+        </div>
+      </div>
+      <p class="disclaimer">Время на КП «до/после» и долю строк без человека покажем после пилота на ваших письмах — выдумывать не будем.</p>
+    </div>
+  </section>
+
+  <section id="rollout">
+    <div class="wrap">
+      <p class="eyebrow">Внедрение</p>
+      <h2>День на установку, четыре недели на пилот</h2>
+      <div class="timeline">
+        <div class="tl">
+          <b>Шаг 1 · день</b>
+          <h3>Установка</h3>
+          <p>Ставим на ваш сервер, подключаем почту и 1С, загружаем прайс.</p>
+        </div>
+        <div class="tl">
+          <b>Шаг 2 · неделя</b>
+          <h3>Настройка</h3>
+          <p>Реквизиты, шаблон КП, права ролей, обучение менеджеров на их письмах.</p>
+        </div>
+        <div class="tl">
+          <b>Шаг 3 · 4 недели</b>
+          <h3>Пилот</h3>
+          <p>Работаете в сервисе, мы считаем заявки, время на КП и долю строк без человека.</p>
+        </div>
+      </div>
+      <ul class="included">
+        <li>Сервис и документы на вашем сервере</li>
+        <li>Подключение почты и 1С</li>
+        <li>Шаблоны КП, счёта, УПД и акта</li>
+        <li>Обучение менеджеров</li>
+        <li>Резервные копии и обновления</li>
+        <li>Отчёт по пилоту: что улучшилось в цифрах</li>
+      </ul>
+    </div>
+  </section>
+
+  <div class="wrap">
+    <div class="cta">
+      <h2>Покажем на вашей заявке за 15 минут</h2>
+      <p>Пришлите одно письмо с заявкой — покажем, как оно превращается в КП и счёт. Без презентации на час и без обязательств.</p>
+      <div class="cta-actions">
+        <a class="btn btn-gold" href="mailto:krzkrzkrzkrzkrzkrzkrz@gmail.com?subject=kpbot%3A%20демо%2015%20минут&body=Здравствуйте!%20Хочу%20посмотреть%20демо%20kpbot.%20Удобное%20время%3A%20">Написать на почту</a>
+      </div>
+      <div class="contacts">
+        <a href="mailto:krzkrzkrzkrzkrzkrzkrz@gmail.com">krzkrzkrzkrzkrzkrzkrz@gmail.com</a>
+        <span>MAX: @se15078947</span>
+        <span>Telegram — по запросу</span>
+      </div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span>kpbot · версия 0.2.1 · пилот</span>
+    <span>Заявка из письма → КП → счёт в 1С</span>
+  </div>
+</footer>
+
+</body>
+</html>
