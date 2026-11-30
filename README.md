@@ -6,6 +6,9 @@
 Версия **0.2.1**, состояние — рабочий пилот на сервере, не публичный SaaS.
 797 тестов, прод-матрица 148 ячеек / 0 провалов, `doctor` 0/0.
 
+**Лендинг:** https://debtcrm.duckdns.org:8443/promo/ · PDF для письма —
+`presentation/kpbot-one-pager.pdf`
+
 - Что это и для кого — [docs/PRODUCT.md](docs/PRODUCT.md)
 - Куда движемся — [docs/ROADMAP.md](docs/ROADMAP.md)
 - Как ставить и обслуживать — [docs/OPERATIONS.md](docs/OPERATIONS.md)
