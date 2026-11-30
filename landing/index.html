@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -55,7 +55,7 @@
   .header-cta{margin-left:8px}
 
   /* hero */
-  .hero{display:grid; grid-template-columns:1.08fr .92fr; gap:56px; align-items:center; padding:80px 0 72px}
+  .hero{display:grid; grid-template-columns:1.08fr .92fr; gap:56px; align-items:center; padding:64px 0 56px}
   .hero .lead{margin-top:22px}
   .hero-actions{display:flex; flex-wrap:wrap; gap:12px; margin-top:30px}
   .hero-note{margin-top:18px; color:var(--muted); font-size:14px}
@@ -69,7 +69,8 @@
   /* screens */
   .grid-3{display:grid; grid-template-columns:repeat(3,1fr); gap:22px; margin-top:36px}
   .card{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; display:flex; flex-direction:column}
-  .card img{display:block; width:100%; height:210px; object-fit:cover; object-position:top; border-bottom:1px solid var(--line)}
+  .card .pic{display:block; background:#f8fafc; border-bottom:1px solid var(--line)}
+  .card .pic img{display:block; width:100%; height:230px; object-fit:contain; object-position:top center}
   .card .body{padding:18px 20px 22px}
   .card p{color:var(--muted); font-size:14px; margin-top:8px}
   .disclaimer{margin-top:18px; color:#7f8ca1; font-size:13px}
@@ -129,7 +130,7 @@
   @media (max-width:640px){
     section{padding:64px 0}
     .grid-3,.steps,.facts,.timeline{grid-template-columns:1fr}
-    .card img{height:180px}
+    .card .pic img{height:190px}
     .header-cta{display:none}
   }
   @media print{
@@ -184,21 +185,21 @@
       <p class="lead" style="margin-top:16px">Заявка собирается из письма, КП считается по прайсу, счёт уходит в 1С. Ниже — реальные экраны сервиса.</p>
       <div class="grid-3">
         <div class="card">
-          <img src="assets/zayavka-crop.png" alt="Карточка заявки с позициями и расчётом" loading="lazy" width="1600" height="1250">
+          <a class="pic" href="assets/zayavka-crop.png" target="_blank" rel="noopener"><img src="assets/zayavka-crop.png" alt="Карточка заявки с позициями и расчётом" loading="lazy" width="1600" height="1250"></a>
           <div class="body">
             <h3>Заявка</h3>
             <p>Письмо, вложения и разобранные строки. «Похоже» и «не найдено» подсвечены — их правит человек.</p>
           </div>
         </div>
         <div class="card">
-          <img src="assets/kp-crop.png" alt="Коммерческое предложение с ценами, НДС 22 % и итогом" loading="lazy" width="1600" height="510">
+          <a class="pic" href="assets/kp-crop.png" target="_blank" rel="noopener"><img src="assets/kp-crop.png" alt="Коммерческое предложение с ценами, НДС 22 % и итогом" loading="lazy" width="1600" height="510"></a>
           <div class="body">
             <h3>Коммерческое предложение</h3>
             <p>HTML, DOCX и PDF. Цены и НДС считает код по прайсу, а не языковая модель.</p>
           </div>
         </div>
         <div class="card">
-          <img src="assets/invoice-crop.png" alt="Счёт, созданный и проведённый в 1С" loading="lazy" width="1200" height="430">
+          <a class="pic" href="assets/invoice-crop.png" target="_blank" rel="noopener"><img src="assets/invoice-crop.png" alt="Счёт, созданный и проведённый в 1С" loading="lazy" width="1200" height="430"></a>
           <div class="body">
             <h3>Счёт в 1С</h3>
             <p>Документ создаётся и проводится в 1С по OData — без повторного ввода руками.</p>

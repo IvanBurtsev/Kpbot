@@ -589,3 +589,20 @@ python -m unittest discover -s tests -p "test_api.py"
 
 ### Smoke
 * 8 из 8 проверок живого сервиса
+
+---
+
+## Статический лендинг (/promo/)
+
+Промо-страница лежит в `landing/` и раздаётся nginx, а не приложением:
+в server-блок 8443 добавлен `include /etc/nginx/snippets/kpbot-landing.conf;`
+(шаблон — `deploy/nginx/kpbot-landing.conf`).
+
+- Адрес: `https://debtcrm.duckdns.org:8443/promo/`
+- Файлы: `landing/index.html`, `landing/assets/*`, `landing/one-pager.html`.
+- PDF для письма: `presentation/kpbot-one-pager.pdf` — собирается из
+  `one-pager.html` командой `chrome --headless --print-to-pdf`.
+- Обновление: поправить файлы и выполнить `deploy.sh` — статика читается с
+  диска, перезагружать nginx не нужно.
+- Приложение не затрагивается: `/` и `/healthz` идут в uvicorn,
+  `/promo/` — в nginx.
