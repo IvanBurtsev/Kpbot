@@ -17,6 +17,7 @@
 - 152-ФЗ: шаблоны документов — [docs/LEGAL.md](docs/LEGAL.md)
 - История проверок и решений — [docs/HISTORY.md](docs/HISTORY.md)
 - Реестр дефектов — [docs/BUGS.md](docs/BUGS.md)
+- ТЗ следующему агенту — [docs/HANDOVER_AI.md](docs/HANDOVER_AI.md)
 - Презентация и скриншоты — [presentation/README.md](presentation/README.md)
 
 ## Быстрый старт
@@ -65,7 +66,7 @@ scripts/          деплой, doctor, smoke, браузерный харнес
 tests/            изолированный прогон: свой каталог данных, без .env и сети
 data/             базы SQLite, прайс, документы (не в git)
 deploy/           systemd-юниты, HTTP-сервис 1С, конфиги
-docs/             документация (8 файлов, см. карту выше)
+docs/             документация (9 файлов, см. карту выше)
 presentation/     презентация, скриншоты, PDF для показа
 ```
 
