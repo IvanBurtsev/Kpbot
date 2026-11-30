@@ -426,6 +426,61 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def resolve_no_sandbox(flag: bool = False, euid: int | None = None) -> bool:
+    """Нужен ли Chrome флаг `--no-sandbox`.
+
+    Под root (сервер, контейнер) Chrome не стартует с sandbox: debug-порт не
+    открывается, и харнесс падал «Chrome не открыл порт отладки». Поэтому под
+    euid 0 флаг включается сам, `--no-sandbox` — для остальных случаев.
+    """
+    if flag:
+        return True
+    if euid is None:
+        geteuid = getattr(os, "geteuid", None)
+        euid = geteuid() if callable(geteuid) else None
+    return euid == 0
+
+
+def chrome_args(
+    binary: str,
+    port: int,
+    profile: Path,
+    *,
+    headless: bool = True,
+    no_sandbox: bool = False,
+) -> list[str]:
+    """Аргументы запуска Chrome.
+
+    Вынесено из класса, чтобы проверять в тестах без запуска браузера: под root
+    обязан появиться `--no-sandbox`, иначе прод-матрица не поднимается.
+    """
+    args = [
+        binary,
+        f"--remote-debugging-port={port}",
+        f"--user-data-dir={profile}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
+        "--disable-default-apps",
+        "--disable-translate",
+        "--metrics-recording-only",
+        "--mute-audio",
+        "--hide-scrollbars",
+        "--remote-allow-origins=*",
+        f"--window-size={WIDTHS['desktop']},{HEIGHT}",
+    ]
+    if headless:
+        args.append("--headless=new")
+    if no_sandbox:
+        # В контейнере ещё и маленький /dev/shm: без второго флага вкладки падают.
+        args.extend(["--no-sandbox", "--disable-dev-shm-usage"])
+    args.append("about:blank")
+    return args
+
+
 def wait_devtools(port: int, timeout: float = 20.0) -> dict:
     deadline = time.monotonic() + timeout
     url = f"http://127.0.0.1:{port}/json/version"
@@ -454,31 +509,16 @@ def page_ws_url(port: int) -> str:
 
 
 class Chrome:
-    def __init__(self, binary: str, profile: Path, headless: bool = True) -> None:
+    def __init__(
+        self, binary: str, profile: Path, headless: bool = True, no_sandbox: bool = False
+    ) -> None:
         self.port = free_port()
         self.profile = profile
+        self.no_sandbox = no_sandbox
         profile.mkdir(parents=True, exist_ok=True)
-        args = [
-            binary,
-            f"--remote-debugging-port={self.port}",
-            f"--user-data-dir={profile}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-extensions",
-            "--disable-background-networking",
-            "--disable-component-update",
-            "--disable-sync",
-            "--disable-default-apps",
-            "--disable-translate",
-            "--metrics-recording-only",
-            "--mute-audio",
-            "--hide-scrollbars",
-            "--remote-allow-origins=*",
-            f"--window-size={WIDTHS['desktop']},{HEIGHT}",
-        ]
-        if headless:
-            args.append("--headless=new")
-        args.append("about:blank")
+        args = chrome_args(
+            binary, self.port, profile, headless=headless, no_sandbox=no_sandbox
+        )
         self.log = profile / "chrome.log"
         self._log = open(self.log, "wb")
         self.process = subprocess.Popen(args, stdout=self._log, stderr=subprocess.STDOUT)
@@ -876,10 +916,13 @@ class Runner:
         return "ui" if role in ("admin", "manager") else "cabinet"
 
     def run(self) -> int:
+        no_sandbox = resolve_no_sandbox(bool(getattr(self.args, "no_sandbox", False)))
         try:
             binary = find_chrome(self.args.chrome)
             profile = self.shots_dir / "chrome-profile"
-            chrome = Chrome(binary, profile, headless=not self.args.headed)
+            chrome = Chrome(
+                binary, profile, headless=not self.args.headed, no_sandbox=no_sandbox
+            )
         except SystemExit as exc:
             print(f"[fail] {exc}")
             return 2
@@ -887,7 +930,8 @@ class Runner:
             print(f"[fail] Chrome не запустился: {exc}")
             return 2
         self.chrome_version = str(chrome.version.get("Browser", ""))
-        print(f"Chrome: {self.chrome_version} · {binary}")
+        suffix = " · --no-sandbox (root/контейнер)" if no_sandbox else ""
+        print(f"Chrome: {self.chrome_version} · {binary}{suffix}")
         page = None
         try:
             cdp = CDP(chrome.ws_url, timeout=self.args.timeout)
@@ -2171,6 +2215,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--url", default=os.environ.get("KPBOT_URL", "http://127.0.0.1:8010"))
     parser.add_argument("--chrome", default="", help="путь к Chrome (иначе ищем сами)")
     parser.add_argument("--headed", action="store_true", help="показать окно браузера")
+    parser.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="Chrome без sandbox: нужно под root/в контейнере (под euid 0 включается само)",
+    )
     parser.add_argument("--out", default=".tmp/e2e", help="каталог отчётов и скриншотов")
     parser.add_argument("--timeout", type=float, default=30.0, help="таймаут CDP, секунд")
     parser.add_argument("--role", action="append", choices=sorted(ROLE_LABELS),
