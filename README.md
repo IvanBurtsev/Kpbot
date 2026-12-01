@@ -4,7 +4,7 @@
 1С → счёт/УПД/акт → документ в 1С**, плюс кабинет покупателя.
 
 Версия **0.2.1**, состояние — рабочий пилот на сервере, не публичный SaaS.
-858 тестов, прод-матрица 148 ячеек / 0 провалов, `doctor` 0 ошибок
+860 тестов, прод-матрица 148 ячеек / 0 провалов, `doctor` 0 ошибок
 (локально 4 предупреждения).
 
 **Лендинг:** https://debtcrm.duckdns.org:8443/promo/ · PDF для письма —
@@ -42,7 +42,7 @@ python -m kpbot.cli serve         # интерфейс на http://127.0.0.1:800
 ## Проверки
 
 ```bash
-python -m unittest discover -s tests    # 858 тестов
+python -m unittest discover -s tests    # 860 тестов
 python scripts/check_docs_links.py      # ссылки в документации
 python scripts/doctor.py                # окружение и настройки
 python scripts/smoke.py --url http://127.0.0.1:8100   # 8 быстрых проверок
