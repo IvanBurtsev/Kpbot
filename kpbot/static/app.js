@@ -110,3 +110,27 @@
     });
   });
 })();
+
+// Enter в <select> не отправляет форму: Chrome оставляет фокус на селекте и
+// открывает/закрывает список. В админке роль и статус выбирают селектом, и
+// человек ждёт, что Enter сохранит выбор, — раньше приходилось целиться в
+// маленькую кнопку «Роль». Отправляем ту же форму, что и кнопка рядом.
+(function () {
+  document.querySelectorAll("form select").forEach(function (select) {
+    select.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" || event.isComposing) {
+        return;
+      }
+      var form = select.form;
+      if (!form) {
+        return;
+      }
+      event.preventDefault();
+      if (typeof form.requestSubmit === "function") {
+        form.requestSubmit();
+      } else {
+        form.submit();
+      }
+    });
+  });
+})();

@@ -129,6 +129,28 @@ class AdminPanelTest(unittest.TestCase):
         self.assertEqual(script.status_code, 200)
         self.assertIn("data-confirm", script.text)
 
+    def test_role_change_is_saved(self) -> None:
+        """Смена роли селектом должна сохраняться, а не только показывать flash."""
+        email = f"role-save-{uuid.uuid4().hex[:6]}@test.ru"
+        user = store.create_user(email=email, password="strongpass1", role=ROLE_MANAGER)
+        token = csrf_from(self.client)
+        response = self.client.post(
+            f"/ui/admin/users/{user.id}/role",
+            data={"role": ROLE_ADMIN, "csrf_token": token},
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(store.user_by_id(user.id).role, ROLE_ADMIN)
+        page = self.client.get("/ui/admin/users")
+        self.assertIn(f"{user.email}", page.text)
+        self.assertIn('<span class="badge">admin</span>', page.text)
+
+        response = self.client.post(
+            f"/ui/admin/users/{user.id}/role",
+            data={"role": ROLE_MANAGER, "csrf_token": token},
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(store.user_by_id(user.id).role, ROLE_MANAGER)
+
     def test_invalid_role_is_rejected_without_500(self) -> None:
         # Регрессия: подменённое значение роли доходило до check_role и валило
         # запрос в 500 вместо понятного сообщения.
