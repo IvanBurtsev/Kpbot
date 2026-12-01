@@ -18,7 +18,7 @@
 | Прод | https://debtcrm.duckdns.org:8443, `/healthz`, `/api/docs` |
 | Лендинг | https://debtcrm.duckdns.org:8443/promo/ — `landing/`, nginx |
 | Презентация, PDF | `presentation/` |
-| Документация | `docs/`: PRODUCT, ROADMAP, OPERATIONS, INTEGRATIONS_1C, SALES, LEGAL, HISTORY, BUGS, AUDIT_2026-12-01 |
+| Документация | `docs/`: PRODUCT, ROADMAP, OPERATIONS, INTEGRATIONS_1C, SALES, LEGAL, HISTORY, BUGS, AUDIT_2026-12-01, PENTEST_DYNAMIC_2026-12-01 |
 | Реестр дефектов | `docs/BUGS.md` — открытых нет |
 | Архив всех старых документов | git-тег `snapshot-2026-12-01` |
 
@@ -26,7 +26,8 @@
 
 ```bash
 cd C:\WORK\777 && git status && git log -1 --oneline
-python -m unittest discover -s tests          # 797 OK
+python -m unittest discover -s tests          # 799 OK
+python scripts/pentest_dynamic.py             # FAIL 0 (27 PASS, 1 INFO)
 python scripts/check_docs_links.py            # 0 сломано
 ```
 
