@@ -22,7 +22,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .domain import LineStatus, RfqLine, quantity
-from .extract import RuleExtractor, canonical_unit, quantities_in, unit_multiplier
+from .extract import RuleExtractor, _semicolon_rows, canonical_unit, quantities_in, unit_multiplier
 from .logs import redact
 from .matching import normalize as match_normalize
 from .matching import token_matches
@@ -343,6 +343,10 @@ class LlmExtractor:
         Возвращает (строки, сколько отброшено, сколько осталось без количества).
         """
         source_tokens = set(match_tokens(text))
+        # Таблицу «Наименование;Кол-во;Ед.» приводим к обычной строке: иначе
+        # «;» разделяет название и количество, и верный ответ модели по таблице
+        # не подтверждается текстом (строка уходила человеку без количества).
+        text = _semicolon_rows(text)
         segments = RuleExtractor._segments(text)
         grounded: list[RfqLine] = []
         dropped = 0

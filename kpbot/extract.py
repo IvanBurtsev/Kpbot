@@ -224,7 +224,9 @@ def quantities_in(text: str) -> list[Decimal]:
     """
     found: list[Decimal] = []
     # Те же правила тысяч, что и при разборе: «10.000 шт» — это 10 000, а не 10.
-    normalized = _dot_thousands(_glue_thousands(text or ""))
+    # Склейка табличных строк нужна и здесь: «Цемент 50 кг;2;шт» — это 2 шт,
+    # иначе ответ LLM по таблице не подтверждался бы текстом.
+    normalized = _dot_thousands(_glue_thousands(_semicolon_rows(text or "")))
     for match in _QTY_UNIT.finditer(normalized):
         try:
             value = Decimal(match.group("qty").replace(",", "."))
