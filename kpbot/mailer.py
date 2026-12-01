@@ -112,7 +112,16 @@ class Mailer:
         if not self.user:
             return
         if self.auth_mode() == "password":
-            client.login(self.user, self.password)
+            try:
+                client.login(self.user, self.password)
+            except smtplib.SMTPServerDisconnected as exc:
+                # Rambler (и часть других серверов) на неверный пароль рвёт
+                # соединение вместо ответа 535. Без этой ветки человек видел
+                # «Connection unexpectedly closed» и искал сеть вместо пароля.
+                raise MailError(
+                    "сервер закрыл соединение при входе — проверьте логин и пароль "
+                    "приложения SMTP (для Rambler нужен пароль приложения)"
+                ) from exc
             return
         from .oauth import OAuthError, TokenStore, auth_string, ensure_access_token
 
@@ -170,6 +179,11 @@ class Mailer:
             raise MailError(f"сервер не принял логин: {exc.smtp_code}") from exc
         except smtplib.SMTPRecipientsRefused as exc:
             raise MailError(f"адрес отклонён: {to}") from exc
+        except smtplib.SMTPServerDisconnected as exc:
+            raise MailError(
+                "сервер закрыл соединение при отправке — проверьте SMTP-логин, "
+                "пароль приложения и адрес получателя"
+            ) from exc
         except (smtplib.SMTPException, OSError) as exc:
             raise MailError(f"не удалось отправить: {exc}") from exc
 
@@ -195,6 +209,11 @@ def check_connection(cfg: Settings) -> str:
             mailer._login(client)
     except smtplib.SMTPAuthenticationError as exc:
         raise MailError(f"логин отклонён: {exc.smtp_code}") from exc
+    except smtplib.SMTPServerDisconnected as exc:
+        raise MailError(
+            "сервер закрыл соединение при входе — проверьте логин и пароль "
+            "приложения SMTP"
+        ) from exc
     except (smtplib.SMTPException, OSError) as exc:
         raise MailError(f"связи нет: {exc}") from exc
     mode = "OAuth (XOAUTH2)" if mailer.auth_mode() == "xoauth2" else "пароль приложения"

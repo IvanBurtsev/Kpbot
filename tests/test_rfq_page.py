@@ -102,6 +102,36 @@ class RfqPageTest(unittest.TestCase):
 
     # ---------- адрес получателя ----------
 
+    def test_failed_send_keeps_typed_recipient(self) -> None:
+        """Если письмо не ушло, введённый адрес не должен заменяться адресом из письма."""
+        rfq_id = self._create(sender="client@example.ru")
+        html = self.client.get(f"/ui/rfq/{rfq_id}").text
+        self.client.post(f"/ui/rfq/{rfq_id}/approve", data={"csrf_token": _csrf(html)})
+        html = self.client.get(f"/ui/rfq/{rfq_id}").text
+        response = self.client.post(
+            f"/ui/rfq/{rfq_id}/send",
+            data={
+                "csrf_token": _csrf(html),
+                "to": "my-own@example.ru",
+                "body": "проверка",
+            },
+        )
+        self.assertEqual(response.status_code, 303, response.text)
+        location = response.headers.get("location", "")
+        self.assertIn("to=my-own%40example.ru", location)
+        # Форма отправки видна только при включённом SMTP: включаем флаг на время
+        # отрисовки, но send не вызываем — проверяем именно подстановку адреса.
+        from kpbot.web import mailer
+
+        saved = (mailer.enabled, mailer.host)
+        mailer.enabled, mailer.host = True, "smtp.example"
+        try:
+            page = self.client.get(location).text
+        finally:
+            mailer.enabled, mailer.host = saved
+        self.assertIn('value="my-own@example.ru"', page)
+        self.assertNotIn('value="client@example.ru"', page)
+
     def test_send_form_uses_bare_address(self) -> None:
         """Заказ из кабинета приходит как «ООО «X» <mail@…>» — в поле только адрес."""
         from kpbot.web import mailer

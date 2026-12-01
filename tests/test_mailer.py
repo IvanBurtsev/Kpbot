@@ -4,6 +4,7 @@ import support  # общий стенд: изолированные данные
 
 import email
 import shutil
+import smtplib
 import socketserver
 import threading
 import unittest
@@ -138,6 +139,32 @@ class AuthModeTest(unittest.TestCase):
         self.assertEqual(calls["mechanism"], "XOAUTH2")
         self.assertIn("auth=Bearer token-123", calls["payload"])
         self.assertIn("user=box@example.ru", calls["payload"])
+
+
+class LoginErrorTest(unittest.TestCase):
+    """Rambler рвёт соединение на неверном пароле — сообщение должно быть о пароле."""
+
+    def test_disconnected_login_is_reported_as_credentials(self) -> None:
+        settings = Settings(
+            data_dir=TMP,
+            smtp_enabled=True,
+            smtp_host="smtp.example",
+            smtp_port=2525,
+            smtp_user="user@example.ru",
+            smtp_password="wrong",
+            smtp_from="user@example.ru",
+            smtp_security="starttls",
+        )
+
+        class DisconnectingClient:
+            def login(self, *_args, **_kwargs):
+                raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
+
+        with self.assertRaises(MailError) as caught:
+            Mailer(settings)._login(DisconnectingClient())
+        message = str(caught.exception).lower()
+        self.assertIn("парол", message)
+        self.assertNotIn("unexpectedly", message)
 
 
 class SendTest(unittest.TestCase):

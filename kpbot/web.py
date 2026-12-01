@@ -2844,6 +2844,11 @@ def ui_rfq(request: Request, rfq_id: str, flash: str = ""):
     # Если адреса в отправителе нет, поле пустое: иначе браузер не даст отправить
     # форму из-за собственной проверки type="email".
     to_addr = sender_address(str(rfq.get("sender") or ""))
+    # После неудачной отправки возвращаемся с ?to=…: человек уже мог ввести
+    # свой адрес, и подставлять обратно адрес из письма — значит стереть его ввод.
+    draft_to = str(request.query_params.get("to") or "").strip()
+    if draft_to and EMAIL_RE.fullmatch(draft_to.lower()):
+        to_addr = draft_to
     if not EMAIL_RE.fullmatch(to_addr.lower()):
         to_addr = ""
     # Подсказки только для строк, где нужен человек: иначе страница с большим
@@ -2997,10 +3002,12 @@ async def verified_form(request: Request):
     return form
 
 
-def back_to(rfq_id: str, message: str) -> RedirectResponse:
-    return RedirectResponse(
-        f"/ui/rfq/{rfq_id}?flash={quote(message)}", status_code=status.HTTP_303_SEE_OTHER
-    )
+def back_to(rfq_id: str, message: str, *, to: str = "") -> RedirectResponse:
+    """Возврат в карточку; to сохраняет введённый получатель после ошибки."""
+    url = f"/ui/rfq/{rfq_id}?flash={quote(message)}"
+    if to:
+        url += f"&to={quote(to)}"
+    return RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
 
 
 async def save_edits(rfq_id: str, lines: list[RfqLine], actor: str, note: str) -> RedirectResponse:
@@ -3363,10 +3370,15 @@ async def ui_rfq_send(request: Request, rfq_id: str):
                 store.set_status(rfq_id, RfqStatus.APPROVED.value, force=True)
             store.log(rfq_id, "send_failed", actor_of(request), f"{to}: {exc}"[:300])
             if mailer.enabled:
-                return back_to(rfq_id, f"не отправлено: {exc}. Письмо в очереди, повторю автоматически")
+                return back_to(
+                    rfq_id,
+                    f"не отправлено: {exc}. Письмо в очереди, повторю автоматически",
+                    to=to,
+                )
             return back_to(
                 rfq_id,
                 f"не отправлено: {exc}. Письмо в очереди; включите SMTP — и оно уйдёт при повторе",
+                to=to,
             )
 
         store.set_status(rfq_id, RfqStatus.SENT.value, force=True)
