@@ -91,7 +91,7 @@ app = FastAPI(
     version=__version__,
     docs_url=None,      # свои страницы: CDN Swagger блокируется политикой CSP
     redoc_url=None,
-    openapi_url="/api/openapi.json",
+    openapi_url=None,   # схему отдаём своим маршрутом: в проде он закрыт
 )
 app.mount("/static", StaticFiles(directory=str(settings.static_dir)), name="static")
 app.include_router(cabinet_router)
@@ -292,15 +292,33 @@ DOCS_HTML = """<!doctype html>
 </html>"""
 
 
+def _docs_allowed(request: Request) -> bool:
+    """В проде документация закрыта: ключ API или вход администратора."""
+    if not settings.is_production:
+        return True
+    return _api_key_ok(request) or is_admin_request(request)
+
+
 @app.get("/api/docs", include_in_schema=False)
-async def api_docs() -> HTMLResponse:
+async def api_docs(request: Request) -> HTMLResponse:
     """Документация API локальными файлами: работает без интернета и при CSP.
 
     Раньше страница собиралась FastAPI с CDN jsdelivr и inline-скриптом:
     политика `script-src 'self'` блокировала и то и другое, и /api/docs
     открывался пустым. Теперь Swagger UI лежит в /static/docs.
+    В проде страница и схема закрыты: открытая схема API — лишняя подсказка.
     """
+    if not _docs_allowed(request):
+        raise HTTPException(status_code=401, detail="API docs закрыты в проде")
     return HTMLResponse(DOCS_HTML)
+
+
+@app.get("/api/openapi.json", include_in_schema=False)
+async def openapi_json(request: Request) -> JSONResponse:
+    """Схема OpenAPI: тот же гейт, что и у /api/docs."""
+    if not _docs_allowed(request):
+        raise HTTPException(status_code=401, detail="API docs закрыты в проде")
+    return JSONResponse(app.openapi())
 
 
 @app.get("/redoc", include_in_schema=False)
