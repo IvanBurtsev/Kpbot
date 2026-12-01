@@ -1,4 +1,4 @@
-# ТЗ следующему агенту: kpbot после смены 01.12.2026
+﻿# ТЗ следующему агенту: kpbot после смены 01.12.2026
 
 Состояние на 01.12.2026, ~03:00 МСК. `HEAD = origin/main` (см. `git log -1`),
 дерево чистое; состояние сервера `/opt/kpbot` сверяй отдельно — оно могло
@@ -30,7 +30,7 @@
 
 ```bash
 cd C:\WORK\777 && git status && git log -1 --oneline
-python -m unittest discover -s tests          # 826 OK
+python -m unittest discover -s tests          # 829 OK
 python scripts/pentest_dynamic.py             # FAIL 0 (28 PASS, 1 INFO)
 python scripts/pentest_dynamic.py --url http://127.0.0.1:8100   # по живому стенду
 python scripts/check_docs_links.py            # 0 сломано
