@@ -1,6 +1,8 @@
 """Пользователи и роли.
 
 Пароли хранятся как PBKDF2-HMAC-SHA256 с солью (stdlib, без внешних зависимостей).
+Новые хеши — 600 000 итераций; хеши прежних версий на 200 000 принимаются,
+чтобы обновление не заблокировало вход существующим пользователям.
 Роли простые: admin видит и правит всё, manager — только заявки на себе и свободные.
 """
 
@@ -11,22 +13,32 @@ import hmac
 import secrets
 from dataclasses import dataclass
 
-ITERATIONS = 200_000
+ITERATIONS = 600_000
+LEGACY_ITERATIONS = 200_000
 ROLE_ADMIN = "admin"
 ROLE_MANAGER = "manager"
 ROLES = (ROLE_ADMIN, ROLE_MANAGER)
 
 
+def _pbkdf2(password: str, salt: str, iterations: int) -> str:
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt.encode("utf-8"), iterations
+    )
+    return digest.hex()
+
+
 def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
-    """Возвращает (соль, хеш). Пароль в открытом виде нигде не сохраняется."""
+    """Возвращает (соль, хеш). Новые хеши — 600 000 итераций."""
     salt = salt or secrets.token_hex(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), ITERATIONS)
-    return salt, digest.hex()
+    return salt, _pbkdf2(password, salt, ITERATIONS)
 
 
 def verify_password(password: str, salt: str, expected_hash: str) -> bool:
-    _, actual = hash_password(password, salt)
-    return hmac.compare_digest(actual, expected_hash)
+    """Проверяет хеш; принимает и старые 200 000 итераций, и новые 600 000."""
+    for iterations in (ITERATIONS, LEGACY_ITERATIONS):
+        if hmac.compare_digest(_pbkdf2(password, salt, iterations), expected_hash):
+            return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)
