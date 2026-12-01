@@ -66,6 +66,25 @@ code, pre, .letter {
 
 .brand:hover { text-decoration: none; }
 
+/* Плашка «вы в базе клиента»: владелец может смотреть чужую базу, и это должно
+   быть видно на любой странице — иначе его прайс и заявки «пропадают». */
+.tenant-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 20px;
+  background: var(--warn-soft);
+  border-bottom: 1px solid #f0dca8;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.tenant-strip b { color: var(--warn); }
+
+.tenant-strip form { margin: 0; }
+
 .brand .muted {
   font-weight: 400;
   font-size: 13px;

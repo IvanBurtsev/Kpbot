@@ -21,6 +21,7 @@
   {% if warning %}<p class="warn">{{ warning }}</p>{% endif %}
   <p class="muted small">
     Позиций: <b>{{ total }}</b>
+    {% if tenant_name %}· база клиента «{{ tenant_name }}»{% endif %}
     {% if updated_at %}· обновлён {{ updated_at|dt_ru }}{% endif %}
     {% if query %}· найдено {{ matched }}{% endif %}
   </p>

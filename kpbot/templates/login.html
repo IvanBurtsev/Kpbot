@@ -4,6 +4,9 @@
 <section class="card narrow">
   <p><img src="/static/favicon.png" alt="КП" width="72" height="72" style="border-radius:12px"></p>
   <h1>Вход</h1>
+  {% if tenant_name %}
+  <p class="warn small">Вы входите в базу клиента «{{ tenant_name }}» — не в основную.</p>
+  {% endif %}
   <p class="muted">Интерфейс показывает персональные данные из писем, поэтому закрыт паролем.</p>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
   <form method="post" action="/ui/login" class="stack">

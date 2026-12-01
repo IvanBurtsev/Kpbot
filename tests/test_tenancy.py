@@ -130,5 +130,81 @@ class IsolationTest(unittest.TestCase):
         self.assertEqual(manager.get("/ui/ops").status_code, 403)
 
 
+class BaseVisibilityTest(unittest.TestCase):
+    """Владелец в базе клиента видит, где он: плашка, подписи, кнопка возврата.
+
+    Дефект: переключатель базы ставил куку на 30 дней, а признаком базы был
+    только мелкий бейдж в шапке. Владелец загружал прайс в базу клиента, потом
+    смотрел основную и не понимал, почему позиций 26, а не 55.
+    """
+
+    def setUp(self) -> None:
+        shutil.rmtree(_TMP / "tenants", ignore_errors=True)
+        shutil.rmtree(_TMP / "data", ignore_errors=True)
+        from kpbot.web import store as default_store
+
+        try:
+            default_store.create_user(
+                email="owner@vis.test", password="ownerpass1", role="admin"
+            )
+        except Exception:  # noqa: BLE001 - учётка могла остаться от прошлого теста
+            pass
+        self.client = TestClient(app, follow_redirects=False)
+        self.client.post(
+            "/ui/login", data={"email": "owner@vis.test", "password": "ownerpass1"}
+        )
+
+    def _switch_to_new_tenant(self) -> dict:
+        from kpbot.web import registry
+
+        token = csrf(self.client, "/ui/ops")
+        self.client.post(
+            "/ui/ops/create",
+            data={"csrf_token": token, "name": "ООО «Видимость»", "email": "boss@vis.ru"},
+        )
+        tenant = [t for t in registry.list() if t["name"] == "ООО «Видимость»"][0]
+        token = csrf(self.client, "/ui/ops")
+        switched = self.client.post(
+            "/ui/ops/switch", data={"csrf_token": token, "tenant_id": tenant["id"]}
+        )
+        self.assertEqual(switched.status_code, 303)
+        return tenant
+
+    def test_tenant_base_is_labelled_on_pages(self) -> None:
+        tenant = self._switch_to_new_tenant()
+        prices = self.client.get("/ui/prices").text
+        self.assertIn("База клиента", prices)
+        self.assertIn("Вернуться в основную", prices)
+        self.assertIn(tenant["name"], prices)
+        self.assertIn("база клиента «", prices)
+        setup = self.client.get("/ui/setup").text
+        self.assertIn("Настройки базы клиента", setup)
+
+    def test_return_to_main_removes_labels(self) -> None:
+        self._switch_to_new_tenant()
+        token = csrf(self.client, "/ui/ops")
+        self.client.post("/ui/ops/switch", data={"csrf_token": token, "tenant_id": "default"})
+        prices = self.client.get("/ui/prices").text
+        self.assertNotIn("Вернуться в основную", prices)
+        self.assertNotIn("база клиента «", prices)
+
+    def test_login_inside_tenant_base_does_not_log_out(self) -> None:
+        """Вход без ?t= в базе клиента: кука базы остаётся, вход не сбрасывается."""
+        tenant = self._switch_to_new_tenant()
+        tenant_store = Store(Path(tenant["db_path"]))
+        tenant_store.create_user(
+            email="second@vis.ru", password="strongpass1", role="admin"
+        )
+        # выбрасываем только сессию: кука базы остаётся, как при истёкшей сессии
+        self.client.cookies.delete("kpbot_session")
+        response = self.client.post(
+            "/ui/login", data={"email": "second@vis.ru", "password": "strongpass1"}
+        )
+        self.assertEqual(response.status_code, 303)
+        page = self.client.get("/ui")
+        self.assertEqual(page.status_code, 200, "вход в базе клиента разлогинил сразу же")
+        self.assertIn(tenant["name"], page.text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,19 @@
   </nav>
   {% endif %}
 </header>
+{% if authenticated and tenant_name and is_owner %}
+{# Владелец может смотреть базу клиента: без явной плашки легко забыть, что
+   прайс, заявки и реквизиты здесь — клиентские, а не основные. #}
+<div class="tenant-strip">
+  <span><b>База клиента «{{ tenant_name }}».</b>
+    Заявки, прайс и реквизиты здесь свои — это не основная база.</span>
+  <form method="post" action="/ui/ops/switch" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="tenant_id" value="default">
+    <button class="mini" type="submit">Вернуться в основную</button>
+  </form>
+</div>
+{% endif %}
 <main class="wrap">
   {% block content %}{% endblock %}
 </main>

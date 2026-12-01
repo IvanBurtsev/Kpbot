@@ -923,15 +923,20 @@ async def ui_login(request: Request):
             )
         # вход администратора общим паролем (обратная совместимость)
         token = make_session(settings.session_secret, settings.session_ttl_seconds)
+        home = "default"
     else:
         log.warning("неудачный вход с %s (%s)", client_ip(request), email or "без логина")
         return page("login.html", request, code=401, error="неверный логин или пароль")
 
     response = RedirectResponse("/ui", status_code=status.HTTP_303_SEE_OTHER)
-    if tenant_id:
+    if home != "default":
+        # Куку ставим по той базе, в которой выдан вход. Раньше её выставляли
+        # только при входе по ссылке с ?t=: вход в базе клиента без ссылки
+        # выдавал сессию на клиента, но куку удалял — и следующий же переход
+        # отправлял человека на страницу входа («сам разлогинился»).
         response.set_cookie(
             TENANT_COOKIE,
-            make_user_session(settings.session_secret, tenant_id, 86400 * 30),
+            make_user_session(settings.session_secret, home, 86400 * 30),
             httponly=True,
             samesite="lax",
             secure=settings.public_base_url.lower().startswith("https"),
