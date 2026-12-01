@@ -439,7 +439,7 @@
       <textarea name="kp_intro" rows="3" maxlength="500" placeholder="Например: Цены действительны при заказе от 50 000 ₽">{{ company.kp_intro }}</textarea>
     </label>
 
-    <fieldset class="stack">
+    <fieldset class="fieldset">
       <legend>Расчёт НДС и доставки</legend>
       <div class="row">
         <label>Ставка НДС, %
@@ -450,9 +450,9 @@
         </label>
       </div>
       <input type="hidden" name="vat_mode" value="1">
-      <label class="inline">
+      <label class="checkbox">
         <input type="checkbox" name="prices_include_vat" value="1" {% if calc.prices_include_vat %}checked{% endif %}>
-        Цены в прайсе уже с НДС (тогда он выделяется из цены, а не начисляется сверху)
+        <span>Цены в прайсе уже с НДС (тогда он выделяется из цены, а не начисляется сверху)</span>
       </label>
       <span class="muted small">
         С 01.01.2026 основная ставка НДС в РФ — 22% (у части товаров 10%, у УСН 5/7%).
