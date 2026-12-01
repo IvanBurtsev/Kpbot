@@ -20,6 +20,7 @@
 - Реестр дефектов — [docs/BUGS.md](docs/BUGS.md)
 - ТЗ следующему агенту — [docs/HANDOVER_AI.md](docs/HANDOVER_AI.md)
 - Аудит 01.12.2026 — [docs/AUDIT_2026-12-01.md](docs/AUDIT_2026-12-01.md)
+- Замер разбора на корпусе — [docs/CORPUS_2026-12-01.md](docs/CORPUS_2026-12-01.md)
 - Презентация и скриншоты — [presentation/README.md](presentation/README.md)
 
 ## Быстрый старт
