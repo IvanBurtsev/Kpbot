@@ -21,6 +21,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from .users import check_role, hash_password, verify_password
+from .validate import check_inn, check_kpp
 
 
 def local_today():
@@ -230,12 +231,16 @@ class CabinetStore:
 
     def create_company(self, name: str, *, inn: str = "", kpp: str = "", status: str = "active") -> dict:
         self.init_schema()
+        # ИНН и КПП покупателя печатаются в счёте и УПД: формат проверяем здесь,
+        # чтобы «77000000» или «ИНН-нет» не уехали клиенту в документе.
+        inn_value, _ = check_inn(inn)
+        kpp_value = check_kpp(kpp)
         company_id = uuid.uuid4().hex
         with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT INTO cabinet_companies(id, name, inn, kpp, status, created_at)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
-                (company_id, name.strip() or "Клиент", inn.strip(), kpp.strip(), status, _utcnow()),
+                (company_id, name.strip() or "Клиент", inn_value, kpp_value, status, _utcnow()),
             )
         return self.company(company_id) or {}
 
@@ -300,9 +305,9 @@ class CabinetStore:
                 raise ValueError("название компании не может быть пустым")
             values["name"] = cleaned[:200]
         if inn is not None:
-            values["inn"] = inn.strip()[:12]
+            values["inn"], _ = check_inn(inn)
         if kpp is not None:
-            values["kpp"] = kpp.strip()[:9]
+            values["kpp"] = check_kpp(kpp)
         if not values:
             return
         assignments = ", ".join(f"{key} = ?" for key in values)

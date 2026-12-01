@@ -188,6 +188,26 @@ class BaseVisibilityTest(unittest.TestCase):
         self.assertNotIn("Вернуться в основную", prices)
         self.assertNotIn("база клиента «", prices)
 
+    def test_switch_cookie_lives_twelve_hours(self) -> None:
+        """Переключатель базы — на 12 часов: 30 дней «застревали» в чужой базе."""
+        from kpbot.web import TENANT_SWITCH_TTL
+
+        token = csrf(self.client, "/ui/ops")
+        self.client.post(
+            "/ui/ops/create",
+            data={"csrf_token": token, "name": "ООО «Срок»", "email": "boss@ttl.ru"},
+        )
+        from kpbot.web import registry
+
+        tenant = [t for t in registry.list() if t["name"] == "ООО «Срок»"][0]
+        token = csrf(self.client, "/ui/ops")
+        response = self.client.post(
+            "/ui/ops/switch", data={"csrf_token": token, "tenant_id": tenant["id"]}
+        )
+        cookie = response.headers.get("set-cookie", "")
+        self.assertIn(f"Max-Age={TENANT_SWITCH_TTL}", cookie)
+        self.assertEqual(TENANT_SWITCH_TTL, 12 * 3600)
+
     def test_login_inside_tenant_base_does_not_log_out(self) -> None:
         """Вход без ?t= в базе клиента: кука базы остаётся, вход не сбрасывается."""
         tenant = self._switch_to_new_tenant()

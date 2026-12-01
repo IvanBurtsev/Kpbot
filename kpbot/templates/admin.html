@@ -389,18 +389,38 @@
       <input type="text" name="name" value="{{ company.name }}" required maxlength="200">
     </label>
     <div class="row">
-      <label>ИНН <input type="text" name="inn" value="{{ company.inn }}" maxlength="12"></label>
-      <label>КПП <input type="text" name="kpp" value="{{ company.kpp }}" maxlength="9"></label>
+      <label>ИНН
+        <input type="text" name="inn" value="{{ company.inn }}" maxlength="12"
+               inputmode="numeric" placeholder="10 или 12 цифр">
+      </label>
+      <label>КПП
+        <input type="text" name="kpp" value="{{ company.kpp }}" maxlength="9"
+               inputmode="numeric" placeholder="9 знаков">
+      </label>
     </div>
+    <p class="muted small">ИНН — 10 цифр у организации, 12 у ИП; КПП — 9 знаков.
+      Формат проверяется при сохранении: реквизиты печатаются в счёте и УПД.</p>
     <div class="row">
-      <label>Расчётный счёт <input type="text" name="account" value="{{ company.account }}" maxlength="30"></label>
-      <label>БИК <input type="text" name="bik" value="{{ company.bik }}" maxlength="12"></label>
+      <label>Расчётный счёт
+        <input type="text" name="account" value="{{ company.account }}" maxlength="20"
+               inputmode="numeric" placeholder="20 цифр">
+      </label>
+      <label>БИК
+        <input type="text" name="bik" value="{{ company.bik }}" maxlength="9"
+               inputmode="numeric" placeholder="9 цифр">
+      </label>
     </div>
     <label>Банк <input type="text" name="bank" value="{{ company.bank }}" maxlength="200"></label>
-    <label>Корр. счёт <input type="text" name="corr_account" value="{{ company.corr_account }}" maxlength="30"></label>
+    <label>Корр. счёт
+      <input type="text" name="corr_account" value="{{ company.corr_account }}" maxlength="20"
+             inputmode="numeric" placeholder="20 цифр">
+    </label>
     <label>Адрес <input type="text" name="address" value="{{ company.address }}" maxlength="300"></label>
     <div class="row">
-      <label>Телефон <input type="text" name="phone" value="{{ company.phone }}" maxlength="60"></label>
+      <label>Телефон
+        <input type="tel" name="phone" value="{{ company.phone }}" maxlength="60"
+               placeholder="+7 (999) 123-45-67">
+      </label>
       <label>Почта для клиентов <input type="email" name="email" value="{{ company.email }}" maxlength="120"></label>
     </div>
     <label>Подписант (в КП) <input type="text" name="signer" value="{{ company.signer }}" maxlength="200"></label>

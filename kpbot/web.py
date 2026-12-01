@@ -81,6 +81,7 @@ from .users import ROLE_ADMIN, User, check_role, normalize_email
 from .store import Store
 from .tenancy import get_registry
 from .tenant_ctx import CLIENT_TENANT_COOKIE, client_db, current_supplier_db, supplier_db
+from .validate import check_company_values
 
 from .logs import mask, register_settings_secrets, setup_logging
 
@@ -458,6 +459,9 @@ def rate_key(request: Request) -> str:
 
 
 TENANT_COOKIE = "kpbot_tenant"
+# Переключатель базы живёт 12 часов, а не 30 дней: владелец, зашедший к клиенту,
+# иначе «застревал» в чужой базе на месяц и видел там другой прайс и заявки.
+TENANT_SWITCH_TTL = 12 * 3600
 _tenant_db = supplier_db
 # Текущий запрос: нужен там, где проверка доступа должна знать, кто пришёл
 # (например, скачивание КП по id, а не по карточке).
@@ -479,7 +483,7 @@ def _tenant_path_from_token(token: str | None, ttl: int) -> Path | None:
 
 def tenant_db_from_request(request: Request) -> Path | None:
     """База клиента по подписанной куке админки; None — основная база."""
-    return _tenant_path_from_token(request.cookies.get(TENANT_COOKIE), 86400 * 30)
+    return _tenant_path_from_token(request.cookies.get(TENANT_COOKIE), TENANT_SWITCH_TTL)
 
 
 def client_tenant_db_from_request(request: Request) -> Path | None:
@@ -547,7 +551,7 @@ def _changed_at_timestamp(value: str) -> float:
 def current_supplier_tenant(request: Request) -> str:
     """Код клиента, в чьей базе работает этот запрос (для привязки сессии)."""
     code = user_from_session(
-        settings.session_secret, request.cookies.get(TENANT_COOKIE), 86400 * 30
+        settings.session_secret, request.cookies.get(TENANT_COOKIE), TENANT_SWITCH_TTL
     )
     if code and registry.get(code):
         return code
@@ -936,11 +940,11 @@ async def ui_login(request: Request):
         # отправлял человека на страницу входа («сам разлогинился»).
         response.set_cookie(
             TENANT_COOKIE,
-            make_user_session(settings.session_secret, home, 86400 * 30),
+            make_user_session(settings.session_secret, home, TENANT_SWITCH_TTL),
             httponly=True,
             samesite="lax",
             secure=settings.public_base_url.lower().startswith("https"),
-            max_age=86400 * 30,
+            max_age=TENANT_SWITCH_TTL,
             path="/",
         )
     else:
@@ -1108,7 +1112,6 @@ async def apply_company_form(form) -> str:
     color = str(form.get("color", "")).strip()
     if re.fullmatch(r"#[0-9a-fA-F]{6}", color):
         values["company_color"] = color.lower()
-
     logo = form.get("logo")
     if isinstance(logo, StarletteUploadFile) and logo.filename:
         raw = await logo.read(settings.max_logo_bytes + 1)
@@ -1127,6 +1130,11 @@ async def apply_company_form(form) -> str:
             else:
                 warnings.append("логотип не сохранён: нужен PNG, JPEG, WebP или SVG")
 
+    # Реквизиты проверяем до записи: ИНН «78ывп7868768» раньше сохранялся и
+    # уходил в счёт и УПД. Формат — ошибка (ValueError выше), контрольное
+    # число — замечание: цифры сохранятся, но человек увидит подозрение на опечатку.
+    values, field_warnings = check_company_values(values)
+    warnings.extend(field_warnings)
     store.set_settings(values)
     return "; ".join(warnings)
 
@@ -1368,7 +1376,10 @@ async def ui_settings_save(request: Request):
         return await render_admin(
             request, tab="company", code=400, error="почта компании выглядит некорректно"
         )
-    warning = await apply_company_form(form)
+    try:
+        warning = await apply_company_form(form)
+    except ValueError as exc:
+        return await render_admin(request, tab="company", code=400, error=str(exc))
     store.log_event("company_settings", actor_of(request), name[:120])
     if warning:
         # Замечание — жёлтым, а не зелёным «сохранено»: НДС или логотип могли
@@ -1493,7 +1504,13 @@ async def ui_setup_company(request: Request):
             "setup.html", request, code=400, active_page="setup",
             state=setup_state(), error="почта компании выглядит некорректно",
         )
-    warning = await apply_company_form(form)
+    try:
+        warning = await apply_company_form(form)
+    except ValueError as exc:
+        return page(
+            "setup.html", request, code=400, active_page="setup",
+            state=setup_state(), error=str(exc),
+        )
     store.log_event("setup_company", actor_of(request), name[:120])
     url = f"/ui/setup?flash={quote('шаг 1 готов: реквизиты сохранены')}"
     if warning:
@@ -2066,11 +2083,11 @@ async def ui_ops_switch(request: Request):
     else:
         response.set_cookie(
             TENANT_COOKIE,
-            make_user_session(settings.session_secret, tenant["id"], 86400 * 30),
+            make_user_session(settings.session_secret, tenant["id"], TENANT_SWITCH_TTL),
             httponly=True,
             samesite="lax",
             secure=settings.public_base_url.lower().startswith("https"),
-            max_age=86400 * 30,
+            max_age=TENANT_SWITCH_TTL,
             path="/",
         )
     _owner_log(request, "tenant_switch", tenant["id"])

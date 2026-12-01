@@ -49,12 +49,23 @@
       <input type="text" name="name" value="{{ state.company.name }}" required maxlength="200">
     </label>
     <div class="row">
-      <label>ИНН <input type="text" name="inn" value="{{ state.company.inn }}" maxlength="12"></label>
-      <label>КПП <input type="text" name="kpp" value="{{ state.company.kpp }}" maxlength="9"></label>
+      <label>ИНН
+        <input type="text" name="inn" value="{{ state.company.inn }}" maxlength="12"
+               inputmode="numeric" placeholder="10 или 12 цифр">
+      </label>
+      <label>КПП
+        <input type="text" name="kpp" value="{{ state.company.kpp }}" maxlength="9"
+               inputmode="numeric" placeholder="9 знаков, обычно …01001">
+      </label>
     </div>
+    <p class="muted small">ИНН — только цифры: 10 у организации, 12 у ИП. КПП — 9 знаков.
+      Реквизиты печатаются в КП, счёте и УПД, поэтому формат проверяется при сохранении.</p>
     <label>Адрес <input type="text" name="address" value="{{ state.company.address }}" maxlength="300"></label>
     <div class="row">
-      <label>Телефон <input type="text" name="phone" value="{{ state.company.phone }}" maxlength="60"></label>
+      <label>Телефон
+        <input type="tel" name="phone" value="{{ state.company.phone }}" maxlength="60"
+               placeholder="+7 (999) 123-45-67">
+      </label>
       <label>Почта для клиентов <input type="email" name="email" value="{{ state.company.email }}" maxlength="120"></label>
     </div>
     <label>Подписант <input type="text" name="signer" value="{{ state.company.signer }}" maxlength="200"></label>
