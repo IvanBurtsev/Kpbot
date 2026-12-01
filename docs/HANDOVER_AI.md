@@ -27,7 +27,7 @@
 ```bash
 cd C:\WORK\777 && git status && git log -1 --oneline
 python -m unittest discover -s tests          # 799 OK
-python scripts/pentest_dynamic.py             # FAIL 0 (27 PASS, 1 INFO)
+python scripts/pentest_dynamic.py             # FAIL 0 (28 PASS, 1 INFO)
 python scripts/check_docs_links.py            # 0 сломано
 ```
 
