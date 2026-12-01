@@ -210,16 +210,22 @@ def build_corpus(pipeline: Pipeline, count: int, seed: int) -> list[Letter]:
 
 
 def letters_from_imap(limit: int = 10) -> list[Letter]:
-    """Последние письма из ящика (read-only): реальный корпус, если он есть."""
-    try:
-        import email
-        import imaplib
-        from email.header import decode_header, make_header
-    except Exception:  # noqa: BLE001
-        return []
+    """Последние письма из ящика (read-only): реальный корпус, если он есть.
+
+    Собственные КП (вложения kp-<id>.pdf/docx) в корпус не берём: это не заявки,
+    их отсекает и опрос почты.
+    """
+    import email
+    import imaplib
+    import re
+    from email.header import decode_header, make_header
+
+    from kpbot.mailparse import parse_eml
+
     if not settings.imap_host or not settings.imap_user:
         return []
     result: list[Letter] = []
+    own_kp = re.compile(r"kp-[0-9a-f]{8}\.(pdf|docx)")
     try:
         client = imaplib.IMAP4_SSL(settings.imap_host, settings.imap_port)
         try:
@@ -233,6 +239,12 @@ def letters_from_imap(limit: int = 10) -> list[Letter]:
                 if status != "OK" or not payload:
                     continue
                 raw = payload[0][1]
+                try:
+                    parsed = parse_eml(raw)
+                except Exception:  # noqa: BLE001 - битое письмо не в корпус
+                    continue
+                if any(own_kp.fullmatch(str(name).lower()) for name in parsed.attachment_files):
+                    continue
                 message = email.message_from_bytes(raw)
                 subject = str(make_header(decode_header(message.get("Subject", ""))))
                 result.append(
@@ -240,7 +252,7 @@ def letters_from_imap(limit: int = 10) -> list[Letter]:
                         source="ящик",
                         template="реальное письмо",
                         subject=subject,
-                        text=raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw),
+                        text=parsed.text,
                     )
                 )
         finally:
@@ -254,16 +266,9 @@ def letters_from_imap(limit: int = 10) -> list[Letter]:
 
 
 def analyze_letters(pipeline: Pipeline, letters: list[Letter]) -> list[LetterResult]:
-    from kpbot.mailparse import parse_eml
-
     results: list[LetterResult] = []
     for letter in letters:
         text = letter.text
-        if letter.source == "ящик":
-            try:
-                text = parse_eml(letter.text.encode("utf-8", "replace")).text
-            except Exception:  # noqa: BLE001 - битое письмо не должно ломать замер
-                text = letter.text
         lines, quote, is_request = pipeline.analyze(text)
         item = LetterResult(
             source=letter.source,

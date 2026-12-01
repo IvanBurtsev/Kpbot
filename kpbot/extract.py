@@ -40,6 +40,39 @@ _LEAD_WORDS = re.compile(
 )
 _TRAIL = re.compile(r"[\s.,:;\-–—]+$")
 
+# Строка таблицы, вставленной из Excel/1С: «Сверло 6 мм;2;шт».
+# Разделитель «;» раньше резал её на три обрывка, и позиция пропадала.
+_SEMI_ROW = re.compile(
+    r"^\s*(?P<name>[^;]{3,200}?)\s*;\s*(?P<qty>\d{1,7}(?:[.,]\d{1,3})?)"
+    r"\s*;\s*(?P<unit>[^;]{1,20}?)\s*$"
+)
+_SEMI_ROW_NO_UNIT = re.compile(
+    r"^\s*(?P<name>[^;]{3,200}?)\s*;\s*(?P<qty>\d{1,7}(?:[.,]\d{1,3})?)\s*$"
+)
+
+
+def _semicolon_rows(text: str) -> str:
+    """«Название;кол-во;ед.» → «Название — кол-во ед.».
+
+    Такая выгрузка — обычный формат из 1С и Excel. Без этой склейки «;» резал
+    строку на три сегмента, количество отрывалось от названия, и позиция
+    уходила человеку как «без количества».
+    """
+    rows: list[str] = []
+    for line in (text or "").splitlines():
+        match = _SEMI_ROW.match(line)
+        if match:
+            rows.append(f"{match.group('name')} — {match.group('qty')} {match.group('unit')}")
+            continue
+        match = _SEMI_ROW_NO_UNIT.match(line)
+        if match and not _QTY_UNIT.search(match.group("name")):
+            # Без единицы склеиваем, только если в названии нет своего «50 кг»:
+            # иначе «Цемент М500 50 кг;150» прочитался бы как 50 кг.
+            rows.append(f"{match.group('name')} — {match.group('qty')}")
+            continue
+        rows.append(line)
+    return "\n".join(rows)
+
 # «10 000», «1 500», «1 234 567» — в деловой переписке тысячи разделяют пробелом
 # (обычным, неразрывным или тонким). Склеиваем их ДО разбора, иначе «1 500 м»
 # читается как «1» + «500 м», и заявка тихо уменьшается в тридцать раз.
@@ -276,7 +309,7 @@ class RuleExtractor:
         lines: list[RfqLine] = []
         seen: set[tuple[str, str, str]] = set()
 
-        for segment in self._segments(_dot_thousands(_glue_thousands(text))):
+        for segment in self._segments(_dot_thousands(_glue_thousands(_semicolon_rows(text)))):
             if len(lines) >= limit:
                 break
             matches = list(_QTY_UNIT.finditer(segment))

@@ -88,6 +88,19 @@ class ExtractorUnitTest(unittest.TestCase):
         self.assertEqual(str(line.qty), "50.000")
         self.assertEqual(line.unit, "м")
 
+    def test_semicolon_table_from_excel_is_parsed(self) -> None:
+        """Вставка из Excel «Наименование;Кол-во;Ед.» — обычный формат заявки."""
+        lines = self.extractor.extract(
+            "Наименование;Кол-во;Ед.\n"
+            "Сверло по металлу 6 мм;2;шт\n"
+            "Провод ПуГВ 1х4;10;м\n"
+            "Пленка укрывная 4х5 м 30 мкм;20;шт"
+        )
+        self.assertEqual(len(lines), 3, f"разобрано {lines}")
+        self.assertEqual((str(lines[0].qty), lines[0].unit), ("2.000", "шт"))
+        self.assertEqual((str(lines[1].qty), lines[1].unit), ("10.000", "м"))
+        self.assertIn("Пленка", lines[2].raw_text)
+
     def test_word_forms_are_kept(self) -> None:
         for text, qty, unit in (
             ("щебень 10 тонн", "10.000", "т"),
