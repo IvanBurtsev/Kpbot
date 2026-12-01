@@ -1376,6 +1376,9 @@ class Store:
                 (normalize_email(email),),
             ).fetchone()
         if row is None:
+            # Тайминг-выравнивание: неизвестный email не должен отвечать быстрее
+            # существующего с неверным паролем, иначе логин выдаёт наличие учётки.
+            verify_password(password, "0" * 32, "0" * 64)
             return None
         if not verify_password(password, row["salt"], row["password_hash"]):
             return None
