@@ -13,6 +13,7 @@ import base64
 import html
 import logging
 import re
+import shutil
 import sqlite3
 import secrets
 import string
@@ -1783,6 +1784,92 @@ def _ops_tenants() -> list[dict]:
 
 def _ops_keyed(tenants: list[dict]) -> dict[str, bool]:
     return {tenant["id"]: registry.has_key(tenant["id"]) for tenant in tenants}
+
+
+def _backup_before_tenant_delete(tenant: dict) -> str:
+    """Копия базы клиента перед удалением: удаление не должно быть безвозвратным.
+
+    Используем SQLite backup API, а не копирование файла: он учитывает WAL и
+    даёт консистентный снимок, даже если клиент в этот момент работает.
+    """
+    source_path = Path(tenant["db_path"])
+    if not source_path.exists():
+        return ""
+    backup_dir = settings.data_dir / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    target = backup_dir / (
+        f"deleted-{tenant['id']}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.sqlite3"
+    )
+    src = sqlite3.connect(str(source_path))
+    dst = sqlite3.connect(str(target))
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    return target.name
+
+
+@app.post("/ui/ops/delete")
+async def ui_ops_delete(request: Request):
+    """Удаление клиента владельцем: реестр, ключ API, база и папка документов.
+
+    Основную базу удалить нельзя: это вход владельца. Перед удалением остаётся
+    копия базы в data/backups — «удалить» не значит «потерять безвозвратно».
+    """
+    if not is_owner(request):
+        return PlainTextResponse("раздел владельца сервиса", status_code=403)
+    form = await verified_form(request)
+    tenant_id = str(form.get("tenant_id", "")).strip()
+    tenant = registry.get(tenant_id)
+    if tenant is None:
+        return RedirectResponse(
+            f"/ui/ops?error={quote('клиент не найден')}", status_code=status.HTTP_303_SEE_OTHER
+        )
+    if tenant_id == "default":
+        return RedirectResponse(
+            f"/ui/ops?error={quote('основную базу удалить нельзя')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    # Запоминаем до удаления: после registry.delete клиент уже не разрешается.
+    was_current = current_supplier_tenant(request) == tenant_id
+    try:
+        backup_name = _backup_before_tenant_delete(tenant)
+    except sqlite3.Error as exc:
+        log.warning("копия базы клиента %s не сделана: %s", tenant_id, exc)
+        return RedirectResponse(
+            f"/ui/ops?error={quote('не удалось сделать копию базы — клиент не удалён')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    try:
+        registry.delete(tenant_id)
+    except (ValueError, sqlite3.Error) as exc:
+        log.warning("клиент %s не удалён: %s", tenant_id, exc)
+        return RedirectResponse(
+            f"/ui/ops?error={quote('клиент не удалён: ' + str(exc)[:160])}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    db_path = Path(tenant["db_path"])
+    shutil.rmtree(settings.data_dir / "clients" / db_path.stem, ignore_errors=True)
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            Path(str(db_path) + suffix).unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("файл %s клиента %s не удалён: %s", db_path, tenant_id, exc)
+
+    _owner_log(request, "tenant_delete", f"{tenant_id} ({tenant['name']})")
+    flash = f"клиент «{tenant['name']}» удалён"
+    if backup_name:
+        flash += f"; копия базы: backups/{backup_name}"
+    response = RedirectResponse(
+        f"/ui/ops?flash={quote(flash)}", status_code=status.HTTP_303_SEE_OTHER
+    )
+    if was_current:
+        # Удалили базу, в которой сейчас работаем: возвращаемся в основную.
+        response.delete_cookie(TENANT_COOKIE, path="/")
+    return response
 
 
 @app.get("/ui/ops", response_class=HTMLResponse)
