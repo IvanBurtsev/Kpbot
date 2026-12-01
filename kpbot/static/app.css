@@ -961,6 +961,28 @@ tr.needs-attention td {
 
 .cell-details .line-form { margin-top: 6px; }
 
+/* Повторная отправка КП: после успешной отправки форма живёт в раскрывашке,
+   чтобы синяя кнопка «Отправить» не приглашала отправить письмо второй раз.
+   Нативный <details>: работает и без JS. */
+details.resend { margin-top: 8px; }
+
+details.resend > summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+  list-style: none;
+  padding: 4px 0;
+  width: fit-content;
+}
+
+details.resend > summary::-webkit-details-marker { display: none; }
+
+details.resend > summary::before { content: "▸ "; }
+
+details.resend[open] > summary::before { content: "▾ "; }
+
+details.resend[open] > summary { margin-bottom: 8px; }
+
 .cards-table td.num,
 .cards-table th.num {
   text-align: right;

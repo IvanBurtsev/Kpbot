@@ -2802,6 +2802,19 @@ def stock_for_lines(lines: list[dict], stock: dict, items) -> dict[int, dict]:
     return result
 
 
+def _send_recipient(detail: str) -> str:
+    """Адрес получателя из записи журнала отправки.
+
+    Успех пишется как «кому addr, вложений N», сбой — как «addr: причина».
+    Раньше адрес выковыривал сам шаблон цепочкой split по тексту журнала:
+    стоило поменять формулировку — и колонка «Кому» в истории молча пустела.
+    """
+    text = str(detail or "").strip()
+    if text.startswith("кому "):
+        text = text[len("кому ") :]
+    return text.split(", ")[0].split(": ")[0].strip()[:200]
+
+
 @app.get("/ui/rfq/{rfq_id}", response_class=HTMLResponse)
 def ui_rfq(request: Request, rfq_id: str, flash: str = ""):
     if not is_authenticated(request):
@@ -2858,6 +2871,14 @@ def ui_rfq(request: Request, rfq_id: str, flash: str = ""):
     for row in rfq["lines"]:
         if row["status"] != "ok" or not row["matched_sku"]:
             candidates[row["idx"]] = index.top(row["raw_text"], 5)
+    sends = store.sent_history(rfq_id)
+    for item in sends:
+        item["to"] = _send_recipient(item.get("detail", ""))
+    # Форма отправки после успеха прячется под «Отправить повторно»: синяя
+    # кнопка в карточке отправленной заявки выглядела как основное действие и
+    # приглашала отправить клиенту второе письмо. Если последняя попытка не
+    # удалась, форму не прячем — человеку нужен повтор, а не раскрывашка.
+    just_sent = bool(sends) and sends[0]["action"] == "sent"
     return page(
         "rfq.html",
         request,
@@ -2875,7 +2896,8 @@ def ui_rfq(request: Request, rfq_id: str, flash: str = ""):
         candidates=candidates,
         llm_usage=store.llm_usage_for(rfq_id),
         timing=store.rfq_timing(rfq_id),
-        sends=store.sent_history(rfq_id),
+        sends=sends,
+        just_sent=just_sent,
         stock=stock_for_lines(rfq["lines"], store.stock_map(), store.price_items()),
         assignee=store.user_by_id(rfq["assignee"]) if rfq.get("assignee") else None,
         users=store.users() if admin_view else [],

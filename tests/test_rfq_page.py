@@ -30,7 +30,7 @@ os.environ.setdefault("KPBOT_PDF_ENABLED", "false")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from kpbot.domain import LineStatus, RfqLine  # noqa: E402
-from kpbot.web import app, pipeline, settings, store  # noqa: E402
+from kpbot.web import _send_recipient, app, mailer, pipeline, settings, store  # noqa: E402
 
 
 def _csrf(html: str) -> str:
@@ -373,6 +373,74 @@ class RfqPageTest(unittest.TestCase):
         page = self.client.get(f"/ui/rfq/{rfq_id}").text
         self.assertIn("20.11.2026 10:00", page)
         self.assertNotIn("Fri, 20 Nov", page)
+
+
+class ResendSectionTest(unittest.TestCase):
+    """Повторная отправка КП: после успеха форма — под раскрывашкой.
+
+    Дефект: в карточке отправленной заявки синяя кнопка «Отправить КП» оставалась
+    главным действием, и второе письмо уходило клиенту по второму клику. История
+    отправок при этом велась — но по экрану нельзя было понять, что КП уже ушло.
+    """
+
+    def setUp(self) -> None:
+        self.client = TestClient(app, follow_redirects=False)
+        self.client.post("/ui/login", data={"password": "test-pass"})
+        pipeline.ensure_price_list()
+        rfq = pipeline.process_text(
+            "уголок 50х50 — 10 шт", sender="client@example.ru", subject="Заявка"
+        )
+        self.rfq_id = rfq.rfq_id
+        pipeline.approve(self.rfq_id, actor="test")
+        # Форма отправки рисуется только при настроенной почте: в тестах она
+        # выключена, поэтому включаем её точечно и возвращаем как было.
+        self._saved_mailer = (mailer.enabled, mailer.host)
+        mailer.enabled, mailer.host = True, "smtp.example.ru"
+
+    def tearDown(self) -> None:
+        mailer.enabled, mailer.host = self._saved_mailer
+
+    def _page(self) -> str:
+        return self.client.get(f"/ui/rfq/{self.rfq_id}").text
+
+    def test_approved_request_shows_send_form_directly(self) -> None:
+        page = self._page()
+        self.assertIn(f'action="/ui/rfq/{self.rfq_id}/send"', page)
+        self.assertNotIn("Отправить повторно", page)
+
+    def test_sent_request_hides_form_behind_resend(self) -> None:
+        store.set_status(self.rfq_id, "sent", force=True)
+        store.log(self.rfq_id, "sent", "test", "кому zakupki@example.ru, вложений 2")
+        page = self._page()
+        self.assertIn("Отправить повторно", page)
+        self.assertIn('class="resend"', page)
+        self.assertIn("zakupki@example.ru", page)
+        # Форма не исчезла — она внутри раскрывашки: иначе переслать КП нельзя.
+        self.assertIn(f'action="/ui/rfq/{self.rfq_id}/send"', page)
+        opened = page.index('class="resend"')
+        form = page.index(f'action="/ui/rfq/{self.rfq_id}/send"')
+        closed = page.index("</details>", opened)
+        self.assertLess(opened, form)
+        self.assertLess(form, closed)
+
+    def test_failed_resend_keeps_form_open(self) -> None:
+        """Последняя попытка не удалась — повтор нужен сразу, без раскрывашки."""
+        store.set_status(self.rfq_id, "sent", force=True)
+        store.log(self.rfq_id, "sent", "test", "кому zakupki@example.ru, вложений 2")
+        store.log(self.rfq_id, "send_failed", "test", "zakupki@example.ru: таймаут")
+        page = self._page()
+        self.assertNotIn("Отправить повторно", page)
+        self.assertIn(f'action="/ui/rfq/{self.rfq_id}/send"', page)
+
+    def test_recipient_is_parsed_from_both_log_formats(self) -> None:
+        self.assertEqual(
+            _send_recipient("кому zakupki@example.ru, вложений 2"), "zakupki@example.ru"
+        )
+        self.assertEqual(
+            _send_recipient("zakupki@example.ru: сервер закрыл соединение"),
+            "zakupki@example.ru",
+        )
+        self.assertEqual(_send_recipient(""), "")
 
 
 if __name__ == "__main__":

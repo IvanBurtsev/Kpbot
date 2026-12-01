@@ -184,7 +184,7 @@
       {% for item in sends %}
       <tr>
         <td class="small muted">{{ item.created_at|dt_ru }}</td>
-        <td class="small">{{ item.detail.split(", ")[0].replace("кому ", "").split(": ")[0] }}</td>
+        <td class="small">{{ item.to }}</td>
         <td class="small">{% if item.action == "sent" %}<span class="ok">отправлено</span>{% else %}<span class="error">не ушло</span>{% endif %}
           <span class="muted">· {{ item.detail }}</span></td>
       </tr>
@@ -193,6 +193,12 @@
   </table>
   {% endif %}
   {% if smtp_ready and can_send %}
+  {% if just_sent %}
+  <p class="ok small">КП отправлено {{ sends[0].created_at|dt_ru }} на <b>{{ sends[0].to }}</b>.
+    Отправлять повторно стоит, только если клиент письмо не получил.</p>
+  <details class="resend">
+    <summary>Отправить повторно</summary>
+  {% endif %}
   <form method="post" action="/ui/rfq/{{ rfq.id }}/send" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Кому
@@ -203,6 +209,9 @@
     </label>
     <button class="primary" type="submit">Отправить КП с PDF и DOCX</button>
   </form>
+  {% if just_sent %}
+  </details>
+  {% endif %}
   {% elif smtp_ready %}
   <p class="muted small">Сначала одобрите КП: письмо уходит только после проверки человеком.</p>
   {% else %}
