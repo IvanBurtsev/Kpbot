@@ -233,6 +233,27 @@ class NewsletterGateTest(unittest.TestCase):
             )
         self.assertEqual(self.store.stats()["rfqs"], 0)
 
+    def test_own_quote_returned_to_mailbox_is_not_a_request(self) -> None:
+        """КП, отправленное на тот же ящик, не должно становиться «заявкой».
+
+        Демо и самопроверка: адрес клиента совпадает с ящиком, отправленное КП
+        возвращается и раньше создавало заявку из строк подписи.
+        """
+        msg = EmailMessage()
+        msg["From"] = "sales@example.com"
+        msg["To"] = "sales@example.com"
+        msg["Subject"] = "Re: Заявка на инструмент"
+        msg["Message-ID"] = "<kp-loop@test.local>"
+        msg.set_content(
+            "Здравствуйте!\n\nСпасибо за заявку. Подготовили коммерческое предложение — во вложении.\n"
+            "Итого: 4 867,80 ₽\n"
+        )
+        msg.add_attachment(b"%PDF-1.4 test", maintype="application", subtype="pdf", filename="kp-05fcec1b.pdf")
+        msg.add_attachment(b"PK test", maintype="application", subtype="vnd.openxmlformats-officedocument.wordprocessingml.document", filename="kp-05fcec1b.docx")
+        with self.assertRaises(NotAnRfq) as ctx:
+            self.pipeline.process_eml_bytes(msg.as_bytes(), actor="test")
+        self.assertIn("собственное КП", str(ctx.exception))
+        self.assertEqual(self.store.stats()["rfqs"], 0)
 
 
 if __name__ == "__main__":

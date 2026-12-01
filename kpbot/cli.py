@@ -454,10 +454,11 @@ def _poll_mailbox(pipeline: Pipeline, mailbox: ImapMailbox, args: argparse.Names
     for uid, raw in messages:
         try:
             result = pipeline.process_eml_bytes(raw, actor="imap")
-        except NotAnRfq:
+        except NotAnRfq as exc:
             subject, sender = _peek_subject(raw)
-            skipped.append({"uid": uid, "sender": sender, "subject": subject, "reason": "ни одной позиции"})
-            print(f"  uid {uid}: не заявка (ни одной позиции) — {subject[:60]}")
+            reason = str(exc) or "ни одной позиции"
+            skipped.append({"uid": uid, "sender": sender, "subject": subject, "reason": reason})
+            print(f"  uid {uid}: пропущено — {reason} — {subject[:60]}")
             continue
         except ValueError as exc:
             skipped.append({"uid": uid, "sender": "", "subject": "", "reason": str(exc)})

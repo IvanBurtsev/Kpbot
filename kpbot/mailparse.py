@@ -90,6 +90,9 @@ class ParsedEmail:
     received_at: str
     text: str
     attachments: list[str] = field(default_factory=list)
+    # Все имена файлов, даже если текст из них не извлёкся: по имени узнаём
+    # собственное КП (kp-<id>.pdf/docx), вернувшееся в ящик.
+    attachment_files: list[str] = field(default_factory=list)
 
 
 def sender_display_name(value: str) -> str:
@@ -215,7 +218,7 @@ def parse_eml(raw: bytes) -> ParsedEmail:
     message_id = str(msg.get("Message-ID", "")).strip() or message_id_auto
     received_at = str(msg.get("Date", "")).strip() or now
 
-    text, attachments = _extract_text(msg)
+    text, attachments, attachment_files = _extract_text(msg)
     if not text and not attachments:
         raise ValueError("в письме нет ни текста, ни разбираемых вложений")
     if text and not attachments and _looks_binary(text):
@@ -230,6 +233,7 @@ def parse_eml(raw: bytes) -> ParsedEmail:
         received_at=received_at,
         text=text[:MAX_TEXT_CHARS],
         attachments=attachments,
+        attachment_files=attachment_files,
     )
 
 
@@ -393,11 +397,12 @@ def _attachment_text(filename: str, data: bytes) -> str:
     return ""
 
 
-def _extract_text(msg: Message) -> tuple[str, list[str]]:
+def _extract_text(msg: Message) -> tuple[str, list[str], list[str]]:
     plain_parts: list[str] = []
     html_parts: list[str] = []
     attachment_parts: list[str] = []
     attachment_names: list[str] = []
+    attachment_files: list[str] = []
 
     for part in msg.walk():
         if part.get_content_maintype() == "multipart":
@@ -413,6 +418,9 @@ def _extract_text(msg: Message) -> tuple[str, list[str]]:
                 payload = None
             if not payload or len(payload) > MAX_ATTACHMENT_BYTES:
                 continue
+            # Имя вложения нужно и без текста: по нему узнаём собственное КП
+            # (kp-<id>.pdf/docx), даже если PDF не читается (скан, битый файл).
+            attachment_files.append(filename[:120])
             try:
                 extracted = _attachment_text(filename, payload)
             except Exception:  # noqa: BLE001 - битый файл пропускаем
@@ -455,7 +463,7 @@ def _extract_text(msg: Message) -> tuple[str, list[str]]:
     chunks = ([body] if body.strip() else []) + attachment_parts
     text = _WHITESPACE.sub(" ", "\n".join(chunks))
     lines = [line.strip() for line in text.splitlines()]
-    return "\n".join(line for line in lines if line), attachment_names
+    return "\n".join(line for line in lines if line), attachment_names, attachment_files
 
 
 def build_reply_eml(

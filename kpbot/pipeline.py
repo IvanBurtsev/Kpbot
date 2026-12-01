@@ -202,10 +202,22 @@ class Pipeline:
         отправителя, и без него строка очереди была бы пустой ссылкой.
         """
         parsed = parse_eml(raw)
+        self._reject_own_kp(parsed)
         return self._process(parsed, actor=actor, source_name=source_name)
 
-    def process_text(
-        self,
+    @staticmethod
+    def _reject_own_kp(parsed) -> None:
+        """Наше собственное КП, вернувшееся в ящик, — не заявка.
+
+        Когда адрес клиента совпадает с ящиком (демо, самопроверка), отправленное
+        КП приходит обратно и раньше создавало «заявку» из строк подписи.
+        Узнаём по вложениям, которые ставит сам сервис: kp-<id>.pdf/docx.
+        """
+        for name in getattr(parsed, "attachment_files", []):
+            if re.fullmatch(r"kp-[0-9a-f]{8}\.(pdf|docx)", str(name).strip().lower()):
+                raise NotAnRfq("это наше собственное КП, отправленное клиенту")
+
+    def process_text(        self,
         text: str,
         *,
         sender: str,
