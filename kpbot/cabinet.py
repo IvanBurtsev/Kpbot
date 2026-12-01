@@ -62,6 +62,7 @@ ORDER_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 log = logging.getLogger("kpbot.cabinet")
 
 _limiter = RateLimiter(settings.rate_limit_per_minute)
+_login_limiter = RateLimiter(settings.login_rate_limit_per_minute)
 
 
 class OrderError(ValueError):
@@ -307,6 +308,8 @@ def login_form(request: Request, flash: str = "", t: str = ""):
 @router.post("/login")
 async def login(request: Request):
     if not _limiter.allow(
+        f"cabinet-login:{resolve_client_ip(request, settings.trusted_proxy_set)}"
+    ) or not _login_limiter.allow(
         f"cabinet-login:{resolve_client_ip(request, settings.trusted_proxy_set)}"
     ):
         return _page(request, "cabinet/login.html", code=429,

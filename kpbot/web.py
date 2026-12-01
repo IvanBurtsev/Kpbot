@@ -117,6 +117,7 @@ store = TenantStore(settings.db_path)
 pipeline = Pipeline(store, settings)
 mailer = Mailer(settings)
 limiter = RateLimiter(settings.rate_limit_per_minute)
+login_limiter = RateLimiter(settings.login_rate_limit_per_minute)
 # Один процесс обслуживает отправку КП. Двойной клик «Отправить» проходил все
 # проверки одновременно; журнал писался уже после SMTP, поэтому окно 30 секунд
 # не спасало. Пока письмо летит, заявка помечена «в отправке» в памяти.
@@ -865,7 +866,9 @@ def _login_lookup(email: str, password: str) -> tuple[User | None, str | None, s
 
 @app.post("/ui/login")
 async def ui_login(request: Request):
-    if not limiter.allow(f"login:{client_ip(request)}"):
+    if not limiter.allow(f"login:{client_ip(request)}") or not login_limiter.allow(
+        f"login:{client_ip(request)}"
+    ):
         return page("login.html", request, code=429, error="слишком много попыток, подождите минуту")
     if not same_origin(request, settings.public_base_url, allow_opaque=True):
         log.warning(

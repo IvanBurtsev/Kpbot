@@ -51,6 +51,7 @@ os.environ["KPBOT_OAUTH_CLIENT_SECRET"] = ""
 
 # Вход в интерфейс в тестах идёт с одного адреса: лимит не должен мешать.
 os.environ["KPBOT_RATE_LIMIT_PER_MINUTE"] = "100000"
+os.environ["KPBOT_LOGIN_RATE_LIMIT_PER_MINUTE"] = "100000"
 
 
 def subdir(name: str) -> Path:

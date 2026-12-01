@@ -149,6 +149,9 @@ class Settings(BaseSettings):
     max_email_text_chars: int = 200_000
     max_rfq_lines: int = 200
     rate_limit_per_minute: int = 60
+    # Вход ограничен жёстче общего лимита: перебор пароля не должен упираться
+    # только в общий лимит сервиса.
+    login_rate_limit_per_minute: int = 10
     # IP обратного прокси, которым можно верить в X-Forwarded-For (через запятую).
     # Пусто — заголовок игнорируется, лимит считается по адресу соединения.
     trusted_proxies: str = ""
