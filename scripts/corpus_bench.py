@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import random
 import sys
@@ -403,8 +404,11 @@ def main(argv: list[str]) -> int:
         Path(args.out).write_text(markdown, encoding="utf-8")
     if args.json:
         Path(args.json).write_text(
-            json.dumps({"summary": summary, "letters": [item.__dict__ for item in results]},
-                       ensure_ascii=False, indent=1),
+            json.dumps(
+                {"summary": summary, "letters": [dataclasses.asdict(item) for item in results]},
+                ensure_ascii=False,
+                indent=1,
+            ),
             encoding="utf-8",
         )
     print(
