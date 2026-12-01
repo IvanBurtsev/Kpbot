@@ -30,7 +30,7 @@
 
 ```bash
 cd C:\WORK\777 && git status && git log -1 --oneline
-python -m unittest discover -s tests          # 856 OK
+python -m unittest discover -s tests          # 857 OK
 python scripts/pentest_dynamic.py             # FAIL 0 (28 PASS, 1 INFO)
 python scripts/pentest_dynamic.py --url http://127.0.0.1:8100   # по живому стенду
 python scripts/check_docs_links.py            # 0 сломано
