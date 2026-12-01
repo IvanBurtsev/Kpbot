@@ -191,6 +191,8 @@ POST_MATRIX: dict[str, dict[str, int]] = {
                     "client_admin": 403, "client_manager": 403},
     "/ui/ops/delete": {"anonymous": 403, "admin": 403, "manager": 403,
                        "client_admin": 403, "client_manager": 403},
+    "/ui/ops/delete": {"anonymous": 403, "admin": 403, "manager": 403,
+                       "client_admin": 403, "client_manager": 403},
     "/ui/admin/users": {"anonymous": 303, "admin": 403, "manager": 403,
                         "client_admin": 303, "client_manager": 303},
     "/ui/admin/users/{user_id}/role": {"anonymous": 303, "admin": 403, "manager": 403,

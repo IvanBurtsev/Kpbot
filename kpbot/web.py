@@ -57,6 +57,7 @@ from .pipeline import (
     build_reply_text_from_store,
     legacy_vat_rates,
     rfq_lines,
+    tenant_out_dir,
 )
 from .pricelist import load_price_items_report, load_stock_items, merge_prices
 from .render import render_template, rub
@@ -1786,6 +1787,11 @@ def _ops_keyed(tenants: list[dict]) -> dict[str, bool]:
     return {tenant["id"]: registry.has_key(tenant["id"]) for tenant in tenants}
 
 
+def _safe_filename_part(value: str, limit: int = 64) -> str:
+    """Имя из кода клиента: без слэшей и «..», чтобы бэкап не уехал из папки."""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value or "")[:limit] or "client"
+
+
 def _backup_before_tenant_delete(tenant: dict) -> str:
     """Копия базы клиента перед удалением: удаление не должно быть безвозвратным.
 
@@ -1798,7 +1804,8 @@ def _backup_before_tenant_delete(tenant: dict) -> str:
     backup_dir = settings.data_dir / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
     target = backup_dir / (
-        f"deleted-{tenant['id']}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.sqlite3"
+        f"deleted-{_safe_filename_part(tenant['id'])}-"
+        f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.sqlite3"
     )
     src = sqlite3.connect(str(source_path))
     dst = sqlite3.connect(str(target))
@@ -1816,6 +1823,11 @@ async def ui_ops_delete(request: Request):
 
     Основную базу удалить нельзя: это вход владельца. Перед удалением остаётся
     копия базы в data/backups — «удалить» не значит «потерять безвозвратно».
+
+    Границы удаления проверяются явно: только база внутри каталога клиентов,
+    не символическая ссылка, не основная база (даже под другим id) и не файл,
+    который делит ещё один клиент. Иначе ошибка в реестре могла бы удалить
+    чужой файл.
     """
     if not is_owner(request):
         return PlainTextResponse("раздел владельца сервиса", status_code=403)
@@ -1826,9 +1838,49 @@ async def ui_ops_delete(request: Request):
         return RedirectResponse(
             f"/ui/ops?error={quote('клиент не найден')}", status_code=status.HTTP_303_SEE_OTHER
         )
-    if tenant_id == "default":
+    db_path = Path(tenant["db_path"])
+    try:
+        db_resolved = db_path.resolve()
+        main_resolved = Path(settings.db_path).resolve()
+        tenants_root = settings.tenants_dir.resolve()
+    except OSError:
+        return RedirectResponse(
+            f"/ui/ops?error={quote('не удалось определить путь базы — клиент не удалён')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    if tenant_id in ("default", registry.ensure_default()) or db_resolved == main_resolved:
         return RedirectResponse(
             f"/ui/ops?error={quote('основную базу удалить нельзя')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    if db_path.is_symlink():
+        return RedirectResponse(
+            f"/ui/ops?error={quote('база клиента — символическая ссылка; удалите вручную')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    if not db_resolved.is_relative_to(tenants_root):
+        return RedirectResponse(
+            f"/ui/ops?error={quote('база клиента вне каталога клиентов; удалите вручную')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    if db_resolved.exists() and not db_resolved.is_file():
+        return RedirectResponse(
+            f"/ui/ops?error={quote('база клиента — не файл; удалите вручную')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    shared: list[str] = []
+    for other in registry.list():
+        if other["id"] == tenant_id:
+            continue
+        try:
+            other_resolved = Path(other["db_path"]).resolve()
+        except OSError:
+            continue
+        if other_resolved == db_resolved:
+            shared.append(other["id"])
+    if shared:
+        return RedirectResponse(
+            f"/ui/ops?error={quote('эта база используется другим клиентом: ' + ', '.join(shared[:3]))}",
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
@@ -1851,8 +1903,20 @@ async def ui_ops_delete(request: Request):
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
-    db_path = Path(tenant["db_path"])
-    shutil.rmtree(settings.data_dir / "clients" / db_path.stem, ignore_errors=True)
+    # Документы клиента: только его папка внутри data/clients, не общий каталог.
+    clients_root = (settings.data_dir / "clients").resolve()
+    try:
+        out_dir = tenant_out_dir(settings, db_path).resolve()
+    except OSError:
+        out_dir = clients_root
+    if out_dir.is_relative_to(clients_root) and out_dir != clients_root:
+        if out_dir.is_symlink() or out_dir.is_file():
+            try:
+                out_dir.unlink(missing_ok=True)
+            except OSError as exc:
+                log.warning("файл документов %s не удалён: %s", out_dir, exc)
+        else:
+            shutil.rmtree(out_dir, ignore_errors=True)
     for suffix in ("", "-wal", "-shm"):
         try:
             Path(str(db_path) + suffix).unlink(missing_ok=True)
