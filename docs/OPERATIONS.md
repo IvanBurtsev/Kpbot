@@ -379,6 +379,7 @@ systemctl status kpbot-poll.service kpbot-backup.service --no-pager -n 20
 | `database is locked` | остановить сервис, проверить один ли процесс (`pgrep -af kpbot`), запустить снова |
 | health ок, но письма не идут | `mail-check`; `systemctl start kpbot-poll.service`; смотреть `journalctl -u kpbot-poll` |
 | health ок, КП не уходят | `smtp-check`; `python -m kpbot.cli retry-outbox`; смотреть `outbox_stats` в админке |
+| `smtp-check`: «сервер закрыл соединение при входе» | почти всегда неверный пароль приложения (Rambler требует app password): перевыпустить в настройках почты и выполнить `smtp-setup --user … --port 2525 --security starttls`, затем рестарт и `smtp-check` |
 | после деплоя всё сломалось | `git log -1`, затем откат: `git checkout <предыдущий-коммит>` и `./deploy/deploy.sh` |
 
 Откат и восстановление:
