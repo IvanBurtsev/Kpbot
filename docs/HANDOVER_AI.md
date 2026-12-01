@@ -36,6 +36,13 @@ python scripts/pentest_dynamic.py --url http://127.0.0.1:8100   # по живо�
 python scripts/check_docs_links.py            # 0 сломано
 ```
 
+Полный прогон по боевому HTTPS (создаёт и удаляет временных клиентов
+`zz-pentest-*`; только с разрешения владельца и после бэкапа):
+
+```bash
+cd /opt/kpbot && sudo -u kpbot -H .venv/bin/python scripts/pentest_prod.py --confirm
+```
+
 На сервере:
 
 ```bash
