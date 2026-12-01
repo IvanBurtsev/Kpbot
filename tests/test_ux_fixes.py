@@ -60,6 +60,14 @@ class UxFixesTest(unittest.TestCase):
         self.assertEqual(script.status_code, 200)
         self.assertIn("dropzone", script.text)
 
+    def test_swipe_nav_is_wired_to_header_only(self) -> None:
+        """Свайп живёт в шапке и не перехватывает прокрутку таблиц."""
+        script = self.client.get("/static/app.js").text
+        self.assertIn("touchstart", script)
+        self.assertIn("touch-action", self.client.get("/static/app.css").text)
+        # Зона свайпа — .nav, а не весь документ: иначе таблицу не прокрутить.
+        self.assertIn('document.querySelector(".nav")', script)
+
 
 class OneCFromUiTest(unittest.TestCase):
     class FakeClient:

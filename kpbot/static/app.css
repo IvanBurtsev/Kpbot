@@ -101,6 +101,9 @@ code, pre, .letter {
   align-items: center;
   gap: 16px;
   flex-wrap: wrap;
+  /* Свайп по шапке листает разделы: горизонталь берём себе, вертикаль
+     оставляем прокрутке. */
+  touch-action: pan-y;
 }
 
 .nav a {

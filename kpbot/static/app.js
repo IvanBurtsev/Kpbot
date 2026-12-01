@@ -82,6 +82,72 @@
   });
 })();
 
+// Свайп по шапке между разделами. Зона — только навигация, поэтому таблицы и
+// карточки остаются прокручиваемыми: жест по контенту страницу не листает.
+(function () {
+  var nav = document.querySelector(".nav");
+  if (!nav) return;
+  var links = Array.prototype.slice.call(nav.querySelectorAll('a[href^="/ui"]'));
+  if (links.length < 2) return;
+  var current = links.findIndex(function (link) {
+    return link.classList.contains("active");
+  });
+  if (current < 0) return;
+
+  var startX = 0;
+  var startY = 0;
+  var tracking = false;
+  var THRESHOLD = 50;
+
+  nav.addEventListener(
+    "touchstart",
+    function (event) {
+      if (event.touches.length !== 1) return;
+      // Палец на кнопке «Выйти» или на форме — это не перелистывание.
+      if (event.target.closest && event.target.closest("button, form")) {
+        tracking = false;
+        return;
+      }
+      var touch = event.touches[0];
+      startX = touch.clientX;
+      startY = touch.clientY;
+      tracking = true;
+    },
+    { passive: true }
+  );
+
+  nav.addEventListener(
+    "touchmove",
+    function (event) {
+      if (!tracking || event.touches.length !== 1) return;
+      var touch = event.touches[0];
+      var dx = touch.clientX - startX;
+      var dy = touch.clientY - startY;
+      // Горизонтальный жест забираем себе, вертикальный отдаём прокрутке.
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+        event.preventDefault();
+      }
+    },
+    { passive: false }
+  );
+
+  nav.addEventListener(
+    "touchend",
+    function (event) {
+      if (!tracking) return;
+      tracking = false;
+      var touch = event.changedTouches[0];
+      var dx = touch.clientX - startX;
+      var dy = touch.clientY - startY;
+      if (Math.abs(dx) < THRESHOLD || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      var next = dx < 0 ? current + 1 : current - 1;
+      if (next < 0 || next >= links.length) return;
+      window.location.href = links[next].getAttribute("href");
+    },
+    { passive: true }
+  );
+})();
+
 // Поиск позиции прайса в карточке заявки. Сервер отдаёт только топ-20
 // совпадений, поэтому страница не зависит от размера прайса: раньше в каждой
 // строке лежал <select> со всеми 10 000 позициями (десятки мегабайт HTML).
