@@ -37,6 +37,18 @@ class MailError(RuntimeError):
     """Ошибка подключения/авторизации с человеческим текстом."""
 
 
+def _exc_text(exc: BaseException) -> str:
+    """Текст исключения без repr байтов.
+
+    imaplib бросает IMAP4.error с байтами в args, и `str(exc)` давал человеку
+    «b'Invalid login or password'» вместо нормальной фразы.
+    """
+    raw = exc.args[0] if exc.args else exc
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", "replace")
+    return str(raw)
+
+
 def _modified_utf7(name: str) -> str:
     """RFC 3501 modified UTF-7: только так IMAP принимает кириллицу в имени папки."""
     out: list[str] = []
@@ -114,7 +126,7 @@ class ImapMailbox:
             else:
                 client.login(self.config.user, self.config.password)
         except imaplib.IMAP4.error as exc:
-            raise MailError(self._explain(str(exc))) from exc
+            raise MailError(self._explain(_exc_text(exc))) from exc
 
         return client
 
@@ -126,8 +138,15 @@ class ImapMailbox:
                 "(включена защита аккаунта, политика Workspace или вход без пароля). "
                 "Используйте OAuth: `python -m kpbot.cli oauth-login`"
             )
-        if "AUTHENTICATIONFAILED" in message or "Invalid credentials" in message:
-            return "неверный логин или пароль приложения"
+        if (
+            "AUTHENTICATIONFAILED" in message
+            or "Invalid credentials" in message
+            or "Invalid login or password" in message
+        ):
+            return (
+                "неверный логин или пароль приложения — проверьте адрес ящика и пароль "
+                "для внешних приложений (у Rambler/Mail.ru он включается в настройках почты)"
+            )
         if "Invalid SASL" in message or "OAUTH" in message.upper():
             return "OAuth-токен отклонён — получите новый: `python -m kpbot.cli oauth-login`"
         return f"ошибка входа в почту: {message}"

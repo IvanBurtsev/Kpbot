@@ -24,6 +24,18 @@ class MailboxGuardTest(unittest.TestCase):
         )
         self.assertIn("пароль приложения", str(error))
 
+    def test_rambler_reply_is_translated_without_bytes_repr(self) -> None:
+        """Rambler отвечает «Invalid login or password» — без b'…' и по-русски."""
+        import imaplib
+
+        from kpbot.mailbox import _exc_text
+
+        text = _exc_text(imaplib.IMAP4.error(b"Invalid login or password"))
+        self.assertEqual(text, "Invalid login or password")
+        explained = ImapMailbox._explain(text)
+        self.assertNotIn("b'", explained)
+        self.assertIn("пароль приложения", explained)
+
 
 if __name__ == "__main__":
     unittest.main()
