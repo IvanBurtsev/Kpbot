@@ -1346,6 +1346,11 @@ details.resend[open] > summary { margin-bottom: 8px; }
 
 /* Загрузка файлов: зона перетаскивания */
 .upload-row { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
+
+/* Кнопки загрузки: «Выбрать файл» и отправка, которая ждёт выбранный файл. */
+.upload-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+.upload-actions button[disabled] { opacity: .55; cursor: not-allowed; }
 .dropzone { position: relative; display: flex; gap: .8rem; align-items: center; flex: 1 1 20rem;
   min-height: 4.4rem; padding: .8rem 1rem; border: 1.5px dashed #cbd5e1; border-radius: 12px;
   background: #fff; cursor: pointer; transition: border-color .15s ease, background .15s ease; }

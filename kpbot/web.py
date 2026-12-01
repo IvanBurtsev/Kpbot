@@ -82,6 +82,7 @@ from .store import Store
 from .tenancy import get_registry
 from .tenant_ctx import CLIENT_TENANT_COOKIE, client_db, current_supplier_db, supplier_db
 from .validate import check_company_values
+from .uploads import check_upload
 
 from .logs import mask, register_settings_secrets, setup_logging
 
@@ -996,14 +997,14 @@ async def ui_upload(request: Request, file: UploadFile | None = None):
     filename = display_name.lower()
     if not filename:
         return inbox_error_page(request, code=400, error="выберите файл .eml или .txt")
-    if not filename.endswith((".eml", ".txt")):
-        return inbox_error_page(
-            request, code=400, error="поддерживаются только .eml и .txt"
-        )
-
     raw = await file.read(settings.max_upload_bytes + 1)
     if len(raw) > settings.max_upload_bytes:
         return inbox_error_page(request, code=413, error=_file_too_big())
+    _kind, problem = check_upload(
+        display_name, raw, allowed=("eml", "txt"), limit=settings.max_upload_bytes
+    )
+    if problem:
+        return inbox_error_page(request, code=400, error=problem)
     try:
         result = await run_in_threadpool(
             pipeline.process_eml_bytes,
@@ -1124,11 +1125,20 @@ async def apply_company_form(form) -> str:
                 f"логотип больше {settings.max_logo_bytes // 1024} КБ — не сохранён, уменьшите файл"
             )
         else:
-            kind = (logo.content_type or "").split("/")[-1].lower()
-            if kind in ("png", "jpeg", "jpg", "webp", "svg+xml"):
-                values["company_logo"] = "data:image/%s;base64,%s" % (kind, base64.b64encode(raw).decode("ascii"))
+            kind, problem = check_upload(
+                logo.filename or "",
+                raw,
+                allowed=("png", "jpg", "jpeg", "webp", "svg"),
+                limit=settings.max_logo_bytes,
+            )
+            if problem:
+                warnings.append("логотип не сохранён: " + problem)
             else:
-                warnings.append("логотип не сохранён: нужен PNG, JPEG, WebP или SVG")
+                mime = "svg+xml" if kind == "svg" else ("jpeg" if kind in ("jpg", "jpeg") else kind)
+                values["company_logo"] = "data:image/%s;base64,%s" % (
+                    mime,
+                    base64.b64encode(raw).decode("ascii"),
+                )
 
     # Реквизиты проверяем до записи: ИНН «78ывп7868768» раньше сохранялся и
     # уходил в счёт и УПД. Формат — ошибка (ValueError выше), контрольное
@@ -1280,8 +1290,12 @@ async def ui_prices_upload(request: Request):
     raw = await upload.read(settings.max_upload_bytes + 1)
     if len(raw) > settings.max_upload_bytes:
         return _prices_error(_file_too_big())
-
-    suffix = ".xlsx" if filename.endswith(".xlsx") else ".csv"
+    suffix, problem = check_upload(
+        filename, raw, allowed=("xlsx", "csv"), limit=settings.max_upload_bytes
+    )
+    if problem:
+        return _prices_error(problem)
+    suffix = "." + suffix
     temp_path = _upload_temp(suffix, "price")
     temp_path.write_bytes(raw)
     try:
@@ -1435,6 +1449,13 @@ def mail_state() -> dict:
         "imap_port": port,
         "imap_user": user,
         "imap_folder": folder,
+        # Результат последней проверки: конфигурация может быть заполнена, а вход
+        # на почте — не проходить. Показываем это отдельно от «настроено».
+        "check_at": saved.get("mail_check_at", ""),
+        "check_imap": saved.get("mail_check_imap", ""),
+        "check_imap_error": saved.get("mail_check_imap_error", ""),
+        "check_smtp": saved.get("mail_check_smtp", ""),
+        "check_smtp_error": saved.get("mail_check_smtp_error", ""),
         "smtp_ready": smtp_ready,
         "smtp_host": settings.smtp_host,
         "smtp_port": settings.smtp_port,
@@ -1452,10 +1473,14 @@ def setup_state() -> dict:
     # Реквизиты могут быть заданы в .env: мастер показывает их в полях, значит
     # и готовность должна считать их заполненными, а не только сохранённые в БД.
     company_ready = bool((company.get("name") or "").strip())
+    # «Готово» нельзя писать, когда последняя проверка почты провалилась: именно
+    # так страница говорила «все три шага пройдены» при «Invalid login or password».
+    check_failed = mail.get("check_imap") == "fail" or mail.get("check_smtp") == "fail"
     return {
         "company_ready": company_ready,
         "price_count": price,
-        "done": company_ready and price > 0 and mail["mail_ready"],
+        "done": company_ready and price > 0 and mail["mail_ready"] and not check_failed,
+        "check_failed": check_failed,
         "company": company,
         **mail,
     }
@@ -1536,7 +1561,12 @@ async def ui_setup_price(request: Request):
     raw = await upload.read(settings.max_upload_bytes + 1)
     if len(raw) > settings.max_upload_bytes:
         return setup_error_page(request, _file_too_big(), code=413)
-    suffix = ".xlsx" if filename.endswith(".xlsx") else ".csv"
+    suffix, problem = check_upload(
+        filename, raw, allowed=("xlsx", "csv"), limit=settings.max_upload_bytes
+    )
+    if problem:
+        return setup_error_page(request, problem)
+    suffix = "." + suffix
     temp_path = _upload_temp(suffix, "price")
     temp_path.write_bytes(raw)
     try:
@@ -1626,6 +1656,23 @@ async def ui_setup_mail(request: Request):
         bad_parts.append("отправка: выключена (KPBOT_SMTP_ENABLED=false)")
 
     summary = " · ".join(ok_parts + bad_parts)
+    # Результат проверки запоминаем: иначе страница продолжала писать «Готово —
+    # все три шага пройдены», хотя приём только что ответил «Invalid login».
+    imap_failed = any(part.startswith("приём:") for part in bad_parts)
+    smtp_failed = any(part.startswith("отправка:") for part in bad_parts)
+    store.set_settings(
+        {
+            "mail_check_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "mail_check_imap": "fail" if imap_failed else "ok",
+            "mail_check_imap_error": next(
+                (part for part in bad_parts if part.startswith("приём:")), ""
+            )[:300],
+            "mail_check_smtp": "fail" if smtp_failed else "ok",
+            "mail_check_smtp_error": next(
+                (part for part in bad_parts if part.startswith("отправка:")), ""
+            )[:300],
+        }
+    )
     store.log_event("setup_mail", actor_of(request), summary[:300])
     return page(
         "setup.html", request, code=200,
@@ -2703,8 +2750,12 @@ async def ui_prices_stock(request: Request):
     raw = await upload.read(settings.max_upload_bytes + 1)
     if len(raw) > settings.max_upload_bytes:
         return _prices_error(_file_too_big())
-
-    suffix = ".xlsx" if filename.endswith(".xlsx") else ".csv"
+    suffix, problem = check_upload(
+        filename, raw, allowed=("xlsx", "csv"), limit=settings.max_upload_bytes
+    )
+    if problem:
+        return _prices_error(problem)
+    suffix = "." + suffix
     temp_path = _upload_temp(suffix, "stock")
     temp_path.write_bytes(raw)
     try:

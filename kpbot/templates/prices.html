@@ -35,15 +35,18 @@
 
   {% if can_edit %}
   <form method="post" action="/ui/prices/upload" enctype="multipart/form-data" class="upload-row"
-        data-confirm="Загрузить прайс? Текущий список будет полностью заменён.">
+        data-confirm="Загрузить прайс? Текущий список будет полностью заменён." novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="dropzone" data-dropzone>
-      <input type="file" name="file" accept=".xlsx,.csv" required>
+      <input type="file" name="file" accept=".xlsx,.csv">
       <span class="dz-icon" aria-hidden="true">⇪</span>
-      <span class="dz-text"><b>Перетащите прайс сюда</b> или выберите файл
-        <span class="muted small">.xlsx или .csv; загрузка заменяет весь список</span></span>
+      <span class="dz-text"><b>Перетащите прайс сюда</b>
+        <span class="muted small">.xlsx или .csv, до {{ upload_limit_mb }} МБ; загрузка заменяет весь список</span></span>
     </label>
-    <button type="submit" class="primary mini">Загрузить прайс</button>
+    <div class="upload-actions">
+      <button type="button" class="mini" data-file-open>Выбрать файл</button>
+      <button type="submit" class="primary mini" data-file-submit>Загрузить прайс</button>
+    </div>
   </form>
 
   <div class="row" style="margin-top:.5rem; align-items:center; gap:.5rem; flex-wrap:wrap">
@@ -71,15 +74,18 @@
   </p>
   {% if can_edit %}
   <form method="post" action="/ui/prices/stock" enctype="multipart/form-data" class="upload-row"
-        data-confirm="Загрузить остатки? Текущие остатки будут заменены.">
+        data-confirm="Загрузить остатки? Текущие остатки будут заменены." novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="dropzone" data-dropzone>
-      <input type="file" name="file" accept=".xlsx,.csv" required>
+      <input type="file" name="file" accept=".xlsx,.csv">
       <span class="dz-icon" aria-hidden="true">⇪</span>
-      <span class="dz-text"><b>Перетащите остатки сюда</b> или выберите файл
-        <span class="muted small">.xlsx или .csv</span></span>
+      <span class="dz-text"><b>Перетащите остатки сюда</b>
+        <span class="muted small">.xlsx или .csv, до {{ upload_limit_mb }} МБ</span></span>
     </label>
-    <button type="submit" class="mini">Загрузить остатки</button>
+    <div class="upload-actions">
+      <button type="button" class="mini" data-file-open>Выбрать файл</button>
+      <button type="submit" class="mini" data-file-submit>Загрузить остатки</button>
+    </div>
   </form>
   {% endif %}
   <p class="muted small">

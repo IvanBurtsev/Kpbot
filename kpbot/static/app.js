@@ -1,13 +1,27 @@
-// Перетаскивание файлов: работает как дополнение к обычному input.
+// Загрузка файла: перетаскивание, кнопка «Выбрать файл» и кнопка отправки.
+// Раньше «Загрузить прайс» без файла просто отправляла форму: браузер ругался
+// на пустое обязательное поле и прокручивал к зоне — со стороны «кнопка ничего
+// не делает». Теперь она открывает выбор файла, а отправка ждёт файл.
 (function () {
   document.querySelectorAll("[data-dropzone]").forEach(function (zone) {
     var input = zone.querySelector('input[type="file"]');
     if (!input) return;
-
+    var form = zone.closest("form");
+    var submit = form ? form.querySelector("[data-file-submit]") : null;
+    var opener = form ? form.querySelector("[data-file-open]") : null;
     var name = zone.querySelector(".dz-file");
+
+    function hasFile() {
+      return !!(input.files && input.files[0]);
+    }
+
     function showFile() {
       var file = input.files && input.files[0];
-      if (!file) return;
+      if (!file) {
+        if (name) name.textContent = "";
+        zone.classList.remove("has-file");
+        return;
+      }
       if (!name) {
         name = document.createElement("span");
         name.className = "dz-file small";
@@ -18,6 +32,31 @@
         : Math.max(1, Math.round(file.size / 1024)) + " КБ";
       name.textContent = file.name + " · " + size;
       zone.classList.add("has-file");
+    }
+
+    function sync() {
+      showFile();
+      if (submit) {
+        submit.disabled = !hasFile();
+        submit.title = hasFile() ? "" : "Сначала выберите файл";
+      }
+    }
+
+    if (opener) {
+      opener.addEventListener("click", function (event) {
+        event.preventDefault();
+        input.click();
+      });
+    }
+    if (submit) submit.disabled = !hasFile();
+    if (form) {
+      form.addEventListener("submit", function (event) {
+        // Пустая отправка — это просьба выбрать файл, а не ошибка формы.
+        if (!hasFile()) {
+          event.preventDefault();
+          input.click();
+        }
+      });
     }
 
     ["dragenter", "dragover"].forEach(function (event) {
@@ -35,11 +74,11 @@
     zone.addEventListener("drop", function (e) {
       if (e.dataTransfer && e.dataTransfer.files.length) {
         input.files = e.dataTransfer.files;
-        showFile();
+        sync();
       }
     });
-    input.addEventListener("change", showFile);
-    showFile();
+    input.addEventListener("change", sync);
+    sync();
   });
 })();
 
@@ -89,6 +128,7 @@
 (function () {
   document.querySelectorAll("form[data-confirm]").forEach(function (form) {
     form.addEventListener("submit", function (event) {
+      if (event.defaultPrevented) return;
       var question = form.getAttribute("data-confirm");
       if (question && !window.confirm(question)) {
         event.preventDefault();

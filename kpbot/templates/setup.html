@@ -14,7 +14,8 @@
   <p class="ok"><b>Готово — можно принимать заявки и отправлять КП.</b> Все три шага пройдены.</p>
   {% else %}
   <p class="error"><b>Не всё готово.</b> Красные шаги ниже нужно закрыть — иначе КП уходят
-    без ваших реквизитов, без прайса или без почты.</p>
+    без ваших реквизитов, без прайса или без почты.
+    {% if state.check_failed %}Почта не прошла проверку — смотрите шаг 3.{% endif %}</p>
   {% endif %}
 
   <div class="stats">
@@ -94,15 +95,18 @@
     Excel или CSV из 1С. Колонки ищутся по смыслу: Код/Артикул, Наименование/Номенклатура,
     Единица, Цена. Загрузка заменяет текущий список.
   </p>
-  <form method="post" action="/ui/setup/price" enctype="multipart/form-data" class="upload-row">
+  <form method="post" action="/ui/setup/price" enctype="multipart/form-data" class="upload-row" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="dropzone" data-dropzone>
-      <input type="file" name="file" accept=".xlsx,.csv" required>
+      <input type="file" name="file" accept=".xlsx,.csv">
       <span class="dz-icon" aria-hidden="true">⇪</span>
-      <span class="dz-text"><b>Перетащите прайс сюда</b> или выберите файл
-        <span class="muted small">.xlsx или .csv</span></span>
+      <span class="dz-text"><b>Перетащите прайс сюда</b>
+        <span class="muted small">.xlsx или .csv, до {{ upload_limit_mb }} МБ</span></span>
     </label>
-    <button class="primary" type="submit">Загрузить прайс</button>
+    <div class="upload-actions">
+      <button type="button" class="mini" data-file-open>Выбрать файл</button>
+      <button class="primary" type="submit" data-file-submit>Загрузить прайс</button>
+    </div>
   </form>
   <p class="muted small">Сейчас в базе: <b>{{ state.price_count }}</b> позиций.</p>
 </section>
@@ -143,6 +147,14 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit">Проверить почту</button>
   </form>
+  {% if state.check_at %}
+  <p class="small">
+    Последняя проверка: {{ state.check_at|dt_ru }} ·
+    {% if state.check_imap == 'ok' %}<span class="ok">приём отвечает</span>{% else %}<span class="error">приём не работает: {{ state.check_imap_error }}</span>{% endif %}
+    ·
+    {% if state.check_smtp == 'ok' %}<span class="ok">отправка отвечает</span>{% else %}<span class="error">отправка не работает: {{ state.check_smtp_error }}</span>{% endif %}
+  </p>
+  {% endif %}
   {% if not state.imap_ready or not state.smtp_ready %}
   <p class="muted small">
     Почтовые данные хранятся в настройках сервера или клиента, а не в базе КП — так пароль

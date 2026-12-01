@@ -40,15 +40,18 @@
   {% if flash %}<p class="ok">{{ flash }}</p>{% endif %}
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
 
-  <form method="post" action="/ui/upload" enctype="multipart/form-data" class="upload-row">
+  <form method="post" action="/ui/upload" enctype="multipart/form-data" class="upload-row" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="dropzone" data-dropzone>
-      <input type="file" name="file" accept=".eml,.txt" required>
+      <input type="file" name="file" accept=".eml,.txt">
       <span class="dz-icon" aria-hidden="true">⇪</span>
-      <span class="dz-text"><b>Перетащите письмо сюда</b> или выберите файл
+      <span class="dz-text"><b>Перетащите письмо сюда</b>
         <span class="muted small">.eml или .txt, до {{ upload_limit_mb|default(2) }} МБ</span></span>
     </label>
-    <button class="primary" type="submit">Разобрать письмо</button>
+    <div class="upload-actions">
+      <button type="button" class="mini" data-file-open>Выбрать файл</button>
+      <button class="primary" type="submit" data-file-submit>Разобрать письмо</button>
+    </div>
   </form>
 
   <form method="get" action="/ui" class="row filters">
