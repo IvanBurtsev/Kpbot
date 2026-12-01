@@ -6,6 +6,11 @@
 **Перед работой сверь `git log -1`, `git status` и сервер** — состояние могло
 уйти вперёд.
 
+> **Проверка 01.12.2026:** прод работает на `e59741e` — правки пентеста
+> (`2865e64`…`c3da134`) не развёрнуты, `/api/docs` на проде открыт, в venv
+> `pypdf 5.9.0`. Это B-046: нужен деплой `main`. Подробности —
+> [PENTEST_DYNAMIC_2026-12-01.md](PENTEST_DYNAMIC_2026-12-01.md) §8.
+
 Задача агента: **довести продукт до трёх платных пилотов**, а не «улучшать
 код». Всё, что не помогает продать пилот или провести его без автора, —
 вторично.
@@ -28,6 +33,7 @@
 cd C:\WORK\777 && git status && git log -1 --oneline
 python -m unittest discover -s tests          # 799 OK
 python scripts/pentest_dynamic.py             # FAIL 0 (28 PASS, 1 INFO)
+python scripts/pentest_dynamic.py --url http://127.0.0.1:8100   # по живому стенду
 python scripts/check_docs_links.py            # 0 сломано
 ```
 
