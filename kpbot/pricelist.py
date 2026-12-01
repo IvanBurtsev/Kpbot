@@ -6,6 +6,7 @@ import csv
 import io
 import logging
 import sys
+import zipfile
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -606,9 +607,24 @@ def _read_csv_with_header(path: Path, *, max_rows: int) -> tuple[list[str], list
     return list(all_rows[0]), all_rows[1:]
 
 
+_MAX_XLSX_UNCOMPRESSED = 20 * 1024 * 1024
+
+
+def _xlsx_uncompressed_size(path: Path) -> int:
+    """Сколько распакуется: защита от zip-бомбы в загруженном прайсе."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return sum(item.file_size for item in archive.infolist())
+    except (zipfile.BadZipFile, OSError):
+        return 0
+
+
 def _read_xlsx_with_header(path: Path, *, max_rows: int) -> tuple[list[object], list[list[object]]]:
     from openpyxl import load_workbook
 
+    # 2 МБ сжатого XLSX могут распаковаться в гигабайты: проверяем до чтения.
+    if _xlsx_uncompressed_size(path) > _MAX_XLSX_UNCOMPRESSED:
+        raise ValidationError("файл распаковывается больше 20 МБ — похоже на архив-бомбу")
     wb = load_workbook(filename=str(path), read_only=True, data_only=True)
     try:
         ws = wb.active

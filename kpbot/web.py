@@ -3299,6 +3299,15 @@ class RfqIn(BaseModel):
             raise ValueError("sender должен содержать @")
         return value
 
+    @field_validator("sender", "subject")
+    @classmethod
+    def no_header_breaks(cls, value: str) -> str:
+        # Перевод строки в заголовке письма — попытка подставить лишние поля
+        # (Bcc и т.п.). Ловим на входе, а не 500 при сборке письма.
+        if "\r" in value or "\n" in value:
+            raise ValueError("перевод строки в заголовке недопустим")
+        return value
+
 
 def api_auth(request: Request) -> None:
     if not _api_key_ok(request):
