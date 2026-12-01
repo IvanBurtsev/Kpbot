@@ -1,4 +1,4 @@
-﻿"""Клиент к 1С: остатки и цены по OData, создание документа.
+"""Клиент к 1С: остатки и цены по OData, создание документа.
 
 Почему так, а не «через файл»: OData — штатный интерфейс 1С, он есть в любой
 типовой конфигурации, и на клиентской базе его достаточно включить. Здесь только
@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from urllib.parse import urlparse
 
 from .one_c_profiles import detect_configuration, parse_entities
 
@@ -455,7 +456,19 @@ class OneCClient:
             raise OneCError("1С вернула не JSON (вероятно, открылась веб-страница)") from exc
 
     def _json_absolute(self, url: str) -> dict:
-        """Читает абсолютный адрес (odata.nextLink) с теми же ошибками, что и _json."""
+        """Читает абсолютный адрес (odata.nextLink) с теми же ошибками, что и _json.
+
+        Адрес приходит из ответа 1С. Ходим только на тот же хост, что и base_url:
+        иначе подменённый nextLink уводил бы запрос на чужой адрес (SSRF),
+        в том числе во внутреннюю сеть.
+        """
+        base = urlparse(self.base_url)
+        target = urlparse(url)
+        if target.scheme not in ("http", "https") or target.hostname != base.hostname:
+            raise OneCError(
+                "1С вернула nextLink на чужой адрес — запрос не выполнен: "
+                f"{target.hostname or 'без хоста'}"
+            )
         response = self._request_url("GET", url)
         try:
             return response.json()

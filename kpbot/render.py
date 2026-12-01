@@ -10,6 +10,7 @@ import logging
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
@@ -254,46 +255,49 @@ def _pdf_via_browser(html_path: Path, pdf_path: Path) -> tuple[bool, str]:
     if pdf_path.exists():
         pdf_path.unlink()
 
-    profile = settings.data_dir / "browser-profile"
-    profile.mkdir(parents=True, exist_ok=True)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    # Свой профиль на каждый рендер: общий каталог ломался при двух
+    # одновременных PDF — один запрос удалял профиль, пока другой печатал.
+    profile = Path(tempfile.mkdtemp(prefix="browser-profile-", dir=settings.data_dir))
 
     last_error = "неизвестная ошибка"
-    for browser in browsers:
-        command = [
-            str(browser),
-            "--headless=new",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-extensions",
-            "--disable-background-networking",
-            f"--user-data-dir={profile}",
-            "--no-pdf-header-footer",
-            f"--print-to-pdf={pdf_path}",
-            html_path.as_uri(),
-        ]
-        try:
-            completed = subprocess.run(  # noqa: S603 - аргументы фиксированы, shell=False
-                command,
-                capture_output=True,
-                timeout=settings.pdf_timeout_seconds,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            last_error = "печать PDF не уложилась в таймаут"
-            continue
-        except OSError as exc:
-            last_error = f"не удалось запустить {browser.name}: {exc}"
-            continue
-        finally:
-            shutil.rmtree(profile, ignore_errors=True)
+    try:
+        for browser in browsers:
+            command = [
+                str(browser),
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-extensions",
+                "--disable-background-networking",
+                f"--user-data-dir={profile}",
+                "--no-pdf-header-footer",
+                f"--print-to-pdf={pdf_path}",
+                html_path.as_uri(),
+            ]
+            try:
+                completed = subprocess.run(  # noqa: S603 - аргументы фиксированы, shell=False
+                    command,
+                    capture_output=True,
+                    timeout=settings.pdf_timeout_seconds,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                last_error = "печать PDF не уложилась в таймаут"
+                continue
+            except OSError as exc:
+                last_error = f"не удалось запустить {browser.name}: {exc}"
+                continue
 
-        if pdf_path.exists() and pdf_path.stat().st_size > 1024:
-            return True, "ok"
-        stderr = completed.stderr.decode("utf-8", "replace").strip().splitlines()
-        last_error = f"{browser.name}: код {completed.returncode}" + (
-            f", {stderr[-1][:160]}" if stderr else ""
-        )
+            if pdf_path.exists() and pdf_path.stat().st_size > 1024:
+                return True, "ok"
+            stderr = completed.stderr.decode("utf-8", "replace").strip().splitlines()
+            last_error = f"{browser.name}: код {completed.returncode}" + (
+                f", {stderr[-1][:160]}" if stderr else ""
+            )
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
 
     return False, last_error
 
