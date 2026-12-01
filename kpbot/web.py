@@ -1660,17 +1660,18 @@ async def ui_setup_mail(request: Request):
     # все три шага пройдены», хотя приём только что ответил «Invalid login».
     imap_failed = any(part.startswith("приём:") for part in bad_parts)
     smtp_failed = any(part.startswith("отправка:") for part in bad_parts)
+
+    def without_prefix(parts: list[str], prefix: str) -> str:
+        found = next((part for part in parts if part.startswith(prefix)), "")
+        return found[len(prefix) :].strip()[:300] if found else ""
+
     store.set_settings(
         {
             "mail_check_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "mail_check_imap": "fail" if imap_failed else "ok",
-            "mail_check_imap_error": next(
-                (part for part in bad_parts if part.startswith("приём:")), ""
-            )[:300],
+            "mail_check_imap_error": without_prefix(bad_parts, "приём:"),
             "mail_check_smtp": "fail" if smtp_failed else "ok",
-            "mail_check_smtp_error": next(
-                (part for part in bad_parts if part.startswith("отправка:")), ""
-            )[:300],
+            "mail_check_smtp_error": without_prefix(bad_parts, "отправка:"),
         }
     )
     store.log_event("setup_mail", actor_of(request), summary[:300])
