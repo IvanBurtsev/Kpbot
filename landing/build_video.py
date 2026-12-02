@@ -112,7 +112,7 @@ def frames():
         for step in range(1, FADE_FRAMES + 1):
             yield Image.blend(last, nxt, step / (FADE_FRAMES + 1))
 
-    outro = title_frame("Показать демо: +7 988 868-66-17 · krzkrzkrzkrzkrzkrzkrz@gmail.com")
+    outro = title_frame("Показать демо: +7 988 868-66-17 · krzkrz@rambler.ru")
     for _ in range(110):
         yield outro
 
