@@ -145,8 +145,11 @@
   .cta p{color:#b9c6da; margin:18px auto 0; max-width:52ch}
   .cta-actions{display:flex; flex-wrap:wrap; gap:12px; justify-content:center; margin-top:30px}
   .demo-points{display:flex; flex-wrap:wrap; gap:8px 20px; justify-content:center; margin:20px 0 0; padding:0; list-style:none; color:#c7d3e4; font-size:14px}
-  .demo-points li{position:relative; padding-left:20px}
+  .demo-points li{position:relative; padding-left:20px; text-align:left}
   .demo-points li::before{content:"✓"; position:absolute; left:0; color:var(--ok); font-weight:700}
+  @media (max-width:640px){
+    .demo-points{display:grid; gap:8px; max-width:300px; margin-left:auto; margin-right:auto; justify-content:stretch}
+  }
   .contacts{display:flex; flex-wrap:wrap; gap:22px; justify-content:center; margin-top:24px; color:var(--muted); font-size:14px}
   .contacts a{color:var(--text); text-decoration:none; border-bottom:1px solid #2a3a58}
   .contacts a:hover{border-color:var(--gold)}
@@ -413,7 +416,7 @@
 
 <footer>
   <div class="wrap foot">
-    <span>kpbot · версия 0.2.1 · пилот · <a href="tel:+79888686617">+7 988 868-66-17</a></span>
+    <span>kpbot · пилот · <a href="tel:+79888686617">+7 988 868-66-17</a></span>
     <span class="foot-links"><a href="https://debtcrm.duckdns.org:8443/ui/login">Вход для поставщика</a><span>·</span><a href="https://debtcrm.duckdns.org:8443/cabinet/login">Кабинет покупателя</a></span>
   </div>
 </footer>
