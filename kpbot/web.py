@@ -78,7 +78,7 @@ from .security import (
     verify_session,
 )
 from .users import ROLE_ADMIN, User, check_role, normalize_email
-from .store import Store
+from .store import REVIEW_STATUSES, Store
 from .tenancy import get_registry
 from .tenant_ctx import CLIENT_TENANT_COOKIE, client_db, current_supplier_db, supplier_db
 from .validate import check_company_values
@@ -860,6 +860,114 @@ def ui_inbox(request: Request, flash: str = ""):
         per_page=per_page,
         has_next=has_next,
     )
+
+
+@app.get("/ui/review", response_class=HTMLResponse)
+def ui_review(request: Request, status: str = "", flash: str = "", error: str = ""):
+    """Очередь «не разобралось»: строки, которые не вошли в расчёт.
+
+    Раньше сомнительные строки были видны только счётчиком в «Заявках»:
+    менеджер открывал карточку за карточкой и не мог запомнить формулировку
+    одним действием. Здесь — построчный список и «Запомнить».
+    """
+    if not is_authenticated(request):
+        return login_redirect(request)
+    status_filter = status.strip()[:30]
+    if status_filter and status_filter not in REVIEW_STATUSES:
+        return RedirectResponse("/ui/review", status_code=303)
+    scope = rfq_scope(request)
+    rows = store.review_lines(200, status=status_filter or None, assignee=scope)
+    # Подсказки только для строк очереди: полный прайс в каждой строке раздул
+    # бы страницу на тысячах позиций.
+    index = pipeline.price_index()
+    for row in rows:
+        row["candidates"] = index.top(row["raw_text"], 5)
+    return page(
+        "review.html",
+        request,
+        active_page="review",
+        rows=rows,
+        counts=store.review_counts(assignee=scope),
+        status_filter=status_filter,
+        flash=flash[:200],
+        error=error[:300],
+    )
+
+
+@app.post("/ui/review/{rfq_id}/{idx}/remember")
+async def ui_review_remember(request: Request, rfq_id: str, idx: int):
+    """Сохраняет строку и включает выученную пару сразу — без второго письма."""
+    if not is_authenticated(request):
+        return login_redirect(request)
+    ensure_rfq_id(rfq_id)
+    form = await verified_form(request)
+    back_status = str(form.get("status", "")).strip()
+    if back_status not in REVIEW_STATUSES:
+        back_status = ""
+    user = current_user(request)
+    rfq = store.get_rfq(rfq_id)
+    if rfq is None:
+        raise HTTPException(status_code=404, detail="заявка не найдена")
+    if user is not None and not user.is_admin and rfq.get("assignee") not in (None, "", user.id):
+        raise HTTPException(status_code=403, detail="заявка закреплена за другим менеджером")
+
+    _rfq, lines = lines_from_db(rfq_id)
+    target = next((line for line in lines if line.idx == idx), None)
+    if target is None:
+        return _review_back(back_status, "строка не найдена")
+    item = resolve_price_item(str(form.get("sku", "")).strip())
+    if item is None:
+        return _review_back(back_status, "выберите позицию из прайса — иначе запоминать нечего")
+
+    raw_qty = str(form.get("qty", "")).strip()
+    if raw_qty:
+        qty = parse_qty(raw_qty)
+        error = qty_error(qty)
+        if error:
+            return _review_back(back_status, error)
+        try:
+            target.qty = quantity(qty)
+        except ValidationError as exc:
+            return _review_back(back_status, str(exc))
+    if target.qty is None or target.qty <= 0:
+        return _review_back(
+            back_status, "укажите количество — без него строка не войдёт в расчёт"
+        )
+
+    target.matched_sku = item.sku
+    target.matched_name = item.name
+    target.unit = item.unit
+    target.match_score = 1.0
+    target.status = LineStatus.OK
+    target.note = ""
+    try:
+        await run_in_threadpool(
+            pipeline.apply_edits,
+            rfq_id,
+            lines,
+            actor=actor_of(request),
+            note=f"очередь разбора: строка {idx} → {item.sku}",
+        )
+    except PermissionError as exc:
+        return _review_back(back_status, str(exc))
+    except ValidationError as exc:
+        return _review_back(back_status, str(exc))
+    except KeyError:
+        raise HTTPException(status_code=404, detail="заявка не найдена") from None
+
+    key = pipeline.learn_key(target.raw_text)
+    if key:
+        store.learn_match(key, item.sku, activate=True)
+        store.log(
+            rfq_id,
+            "learned_from_queue",
+            actor_of(request),
+            f"{key} → {item.sku}",
+        )
+        message = "строка сохранена, правило запомнено — следующее письмо разберётся само"
+    else:
+        message = "строка сохранена; формулировка слишком короткая для правила"
+    return _review_back(back_status, message)
 
 
 @app.get("/ui/login", response_class=HTMLResponse)
@@ -3103,6 +3211,14 @@ def back_to(rfq_id: str, message: str, *, to: str = "") -> RedirectResponse:
     url = f"/ui/rfq/{rfq_id}?flash={quote(message)}"
     if to:
         url += f"&to={quote(to)}"
+    return RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
+
+
+def _review_back(status_filter: str, message: str) -> RedirectResponse:
+    """Возврат в очередь разбора с сохранением выбранного фильтра."""
+    url = f"/ui/review?flash={quote(message)}"
+    if status_filter:
+        url += f"&status={quote(status_filter)}"
     return RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
 
 

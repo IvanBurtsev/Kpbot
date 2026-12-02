@@ -15,6 +15,7 @@
   {% if authenticated %}
   <nav class="nav">
     <a href="/ui"{% if active_page == "inbox" %} class="active"{% endif %}>Заявки</a>
+    <a href="/ui/review"{% if active_page == "review" %} class="active"{% endif %}>Проверка</a>
     <a href="/ui/prices"{% if active_page == "prices" %} class="active"{% endif %}>Прайс</a>
     {% if is_owner %}
     <a href="/ui/ops"{% if active_page == "ops" %} class="active"{% endif %}>Клиенты</a>

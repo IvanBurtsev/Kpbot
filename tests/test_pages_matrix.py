@@ -95,6 +95,8 @@ GET_MATRIX: dict[str, dict[str, int]] = {
                   "client_admin": 303, "client_manager": 303},
     "/ui/report": {"anonymous": 303, "admin": 200, "manager": 200,
                    "client_admin": 303, "client_manager": 303},
+    "/ui/review": {"anonymous": 303, "admin": 200, "manager": 200,
+                   "client_admin": 303, "client_manager": 303},
     "/ui/prices": {"anonymous": 303, "admin": 200, "manager": 200,
                    "client_admin": 303, "client_manager": 303},
     "/ui/prices/export.xlsx": {"anonymous": 303, "admin": 200, "manager": 200,
@@ -247,6 +249,9 @@ POST_MATRIX: dict[str, dict[str, int]] = {
         "anonymous": 303, "admin": 403, "manager": 403,
         "client_admin": 303, "client_manager": 303},
     "/ui/rfq/{rfq_id}/lines/{idx}/delete": {
+        "anonymous": 303, "admin": 403, "manager": 403,
+        "client_admin": 303, "client_manager": 303},
+    "/ui/review/{rfq_id}/{idx}/remember": {
         "anonymous": 303, "admin": 403, "manager": 403,
         "client_admin": 303, "client_manager": 303},
     "/cabinet/login": {role: 0 for role in ROLES},  # проверяется отдельно

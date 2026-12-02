@@ -232,6 +232,10 @@ def escape_like(value: str) -> str:
 # и вкладка «Обучение» в админке, иначе интерфейс показывает одно, а код делает другое.
 LEARNED_MIN_HITS = 2
 
+# Статусы строк, которые не вошли в расчёт и требуют человека. Один список на
+# запрос очереди и на счётчики: иначе фильтр и цифры расходятся.
+REVIEW_STATUSES = ("ambiguous", "no_match", "invalid")
+
 
 def pair_is_active(hits: object, misses: object) -> bool:
     """Пара работает: подтверждений не меньше двух и они перевешивают правки."""
@@ -638,6 +642,78 @@ class Store:
                 (*params, limit, offset),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def review_lines(
+        self,
+        limit: int = 100,
+        *,
+        status: str | None = None,
+        assignee: str | None = None,
+        offset: int = 0,
+    ) -> list[dict]:
+        """Строки, которые не вошли в расчёт: очередь «не разобралось».
+
+        sent/rejected не показываем: их строки уже зафиксированы в отправленном
+        документе, и «запомнить» по ним всё равно откажет. assignee=None — все
+        (админ), иначе свои и свободные — как в очереди заявок.
+        """
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+        clauses = [
+            "l.status IN ('ambiguous', 'no_match', 'invalid')",
+            "r.status NOT IN ('sent', 'rejected')",
+        ]
+        params: list[object] = []
+        if status:
+            if status not in REVIEW_STATUSES:
+                raise ValueError(f"неизвестный статус строки: {status}")
+            clauses.append("l.status = ?")
+            params.append(status)
+        if assignee is not None:
+            clauses.append("(r.assignee = ? OR r.assignee IS NULL)")
+            params.append(assignee)
+        where = " AND ".join(clauses)
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT l.rfq_id, l.idx, l.raw_text, l.qty, l.unit, l.matched_sku,
+                       l.matched_name, l.score, l.status, l.note,
+                       r.subject, r.sender, r.created_at, r.assignee
+                FROM rfq_lines l JOIN rfqs r ON r.id = l.rfq_id
+                WHERE {where}
+                ORDER BY r.created_at DESC, l.rfq_id DESC, l.idx
+                LIMIT ? OFFSET ?
+                """,
+                (*params, limit, offset),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def review_counts(self, *, assignee: str | None = None) -> dict[str, int]:
+        """Сколько строк в очереди по статусам — для карточек и фильтров."""
+        clauses = [
+            "l.status IN ('ambiguous', 'no_match', 'invalid')",
+            "r.status NOT IN ('sent', 'rejected')",
+        ]
+        params: list[object] = []
+        if assignee is not None:
+            clauses.append("(r.assignee = ? OR r.assignee IS NULL)")
+            params.append(assignee)
+        where = " AND ".join(clauses)
+        counts = {status: 0 for status in REVIEW_STATUSES}
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT l.status, COUNT(*) AS n
+                FROM rfq_lines l JOIN rfqs r ON r.id = l.rfq_id
+                WHERE {where}
+                GROUP BY l.status
+                """,
+                params,
+            ).fetchall()
+        for row in rows:
+            counts[str(row["status"])] = int(row["n"])
+        counts["total"] = sum(counts[status] for status in REVIEW_STATUSES)
+        return counts
 
     # ---------- КП ----------
 
@@ -1197,11 +1273,25 @@ class Store:
 
     # ---------- обучение на правках ----------
 
-    def learn_match(self, key: str, sku: str) -> None:
-        """Человек подтвердил соответствие: «эта формулировка = этот артикул»."""
+    def learn_match(self, key: str, sku: str, *, activate: bool = False) -> None:
+        """Человек подтвердил соответствие: «эта формулировка = этот артикул».
+
+        activate=True — явное «запомнить» в очереди разбора: пара начинает
+        работать сразу, без второго подтверждения. Обычная правка копит hits,
+        чтобы одна случайная замена не переучила разбор.
+        """
         if not key or not sku:
             return
         with closing(self._connect()) as conn, conn:
+            if activate:
+                conn.execute(
+                    "INSERT INTO learned(key, sku, hits, misses, updated_at)"
+                    " VALUES (?, ?, ?, 0, ?)"
+                    " ON CONFLICT(key) DO UPDATE SET hits = MAX(hits, excluded.hits),"
+                    " misses = 0, sku = excluded.sku, updated_at = excluded.updated_at",
+                    (key, sku, LEARNED_MIN_HITS, utcnow()),
+                )
+                return
             conn.execute(
                 "INSERT INTO learned(key, sku, hits, misses, updated_at) VALUES (?, ?, 1, 0, ?)"
                 " ON CONFLICT(key) DO UPDATE SET hits = hits + 1, sku = excluded.sku,"

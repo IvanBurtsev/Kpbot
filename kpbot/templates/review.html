@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}Проверка разбора · kpbot{% endblock %}
+{% block content %}
+{% set labels = {"ambiguous": "похоже", "no_match": "не найдено", "invalid": "без количества"} %}
+{% set line_css = {"ambiguous": "s-human_review", "no_match": "s-rejected", "invalid": "s-rejected"} %}
+{% set status_filter = status_filter|default("") %}
+<section class="card">
+  <h1>Проверка разбора</h1>
+  <p class="muted small">Строки, которые не вошли в расчёт. Выберите позицию прайса и количество,
+    нажмите «Запомнить» — следующее письмо с этой формулировкой разберётся само.
+    Отправленные и отклонённые заявки не показываются: их строки уже зафиксированы.</p>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="label">Похоже, нужно подтверждение</div>
+      <div class="value">{{ counts.ambiguous }}</div>
+    </div>
+    <div class="stat">
+      <div class="label">Не найдено в прайсе</div>
+      <div class="value">{{ counts.no_match }}</div>
+    </div>
+    <div class="stat">
+      <div class="label">Без количества</div>
+      <div class="value">{{ counts.invalid }}</div>
+    </div>
+    <div class="stat">
+      <div class="label">Всего в очереди</div>
+      <div class="value">{{ counts.total }}</div>
+    </div>
+  </div>
+
+  {% if flash %}<p class="ok">{{ flash }}</p>{% endif %}
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+  <p class="row filters">
+    <a class="button{% if not status_filter %} primary{% endif %}" href="/ui/review">все ({{ counts.total }})</a>
+    <a class="button{% if status_filter == 'ambiguous' %} primary{% endif %}"
+       href="/ui/review?status=ambiguous">похоже ({{ counts.ambiguous }})</a>
+    <a class="button{% if status_filter == 'no_match' %} primary{% endif %}"
+       href="/ui/review?status=no_match">не найдено ({{ counts.no_match }})</a>
+    <a class="button{% if status_filter == 'invalid' %} primary{% endif %}"
+       href="/ui/review?status=invalid">без количества ({{ counts.invalid }})</a>
+  </p>
+</section>
+
+<section class="card">
+  {% if rows %}
+  <table class="cards-table">
+    <thead>
+      <tr>
+        <th>Письмо</th>
+        <th>Строка из письма</th>
+        <th class="num">Кол-во</th>
+        <th>Ед.</th>
+        <th>Статус</th>
+        <th>Позиция прайса и действие</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr class="needs-attention">
+        <td data-label="Письмо">
+          <a href="/ui/rfq/{{ r.rfq_id }}">{{ r.subject }}</a><br>
+          <span class="muted small">{{ r.sender }} · {{ r.created_at|dt_ru }}</span>
+        </td>
+        <td data-label="Строка из письма">
+          {{ r.raw_text }}
+          {% if r.note %}<br><span class="muted small">{{ r.note }}</span>{% endif %}
+        </td>
+        <td data-label="Кол-во" class="num">{{ (r.qty|qty) if r.qty else "—" }}</td>
+        <td data-label="Ед.">{{ r.unit or "—" }}</td>
+        <td data-label="Статус">
+          <span class="badge {{ line_css.get(r.status, '') }}">{{ labels.get(r.status, r.status) }}</span>
+        </td>
+        <td data-label="Позиция и действие">
+          <form method="post" action="/ui/review/{{ r.rfq_id }}/{{ r.idx }}/remember" class="line-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="status" value="{{ status_filter }}">
+            <input type="text" name="sku" value="{{ r.matched_sku or '' }}"
+                   list="review-sku-{{ loop.index }}" data-sku-search
+                   placeholder="артикул или название" size="22" title="позиция прайса">
+            <datalist id="review-sku-{{ loop.index }}">
+              {% for item, score in r.candidates %}
+              <option value="{{ item.sku }}">{{ item.name }} ({{ item.unit }})</option>
+              {% endfor %}
+            </datalist>
+            <input type="text" name="qty" value="{{ (r.qty|qty) if r.qty else '' }}"
+                   size="5" inputmode="decimal" title="количество">
+            <button type="submit" class="mini primary">Запомнить</button>
+          </form>
+          <p class="muted small" style="margin:.35rem 0 0">
+            <a href="/ui/rfq/{{ r.rfq_id }}">открыть карточку</a>
+            {% if r.matched_name %}· сейчас: {{ r.matched_name }}{% endif %}
+          </p>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if counts.total > rows|length %}
+  <p class="muted small">Показаны первые {{ rows|length }} из {{ counts.total }} — сузьте фильтр по статусу.</p>
+  {% endif %}
+  {% else %}
+  <p class="empty">Очередь пуста — все строки разобраны.</p>
+  {% endif %}
+</section>
+{% endblock %}
