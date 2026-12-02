@@ -1,4 +1,4 @@
-import support  # общий стенд: изолированные данные, сеть запрещена
+﻿import support  # общий стенд: изолированные данные, сеть запрещена
 
 import shutil
 import unittest
@@ -254,6 +254,27 @@ class NewsletterGateTest(unittest.TestCase):
             self.pipeline.process_eml_bytes(msg.as_bytes(), actor="test")
         self.assertIn("собственное КП", str(ctx.exception))
         self.assertEqual(self.store.stats()["rfqs"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+class PriceListBootstrapTest(unittest.TestCase):
+    """Демо-прайс — только для демо. В боевой базе выдуманных цен быть не должно."""
+
+    def test_production_does_not_invent_prices(self) -> None:
+        data = make_data_dir("price-prod")
+        store = Store(data / "p.sqlite3")
+        pipeline = Pipeline(store, Settings(env="prod", data_dir=data))
+        self.assertEqual(pipeline.ensure_price_list(), 0)
+        self.assertEqual(store.price_count(), 0, "в проде подставились демо-цены")
+
+    def test_dev_gets_demo_price(self) -> None:
+        data = make_data_dir("price-dev")
+        store = Store(data / "p.sqlite3")
+        pipeline = Pipeline(store, Settings(env="dev", data_dir=data))
+        self.assertGreater(pipeline.ensure_price_list(), 0)
+        self.assertGreater(store.price_count(), 0)
 
 
 if __name__ == "__main__":
