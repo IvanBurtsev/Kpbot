@@ -742,6 +742,7 @@ E-mail: ________
 2. `mailto:krzkrz@rambler.ru` открывается; Telegram-ссылки идут через
    `/promo/tg` и попадают в `/var/log/nginx/kpbot-landing-tg.log`. Раз в месяц:
    `ssh … "grep -c 'GET /promo/tg' /var/log/nginx/kpbot-landing-tg.log"`.
+   Просмотры страницы (без cookie): `grep -c '"GET /promo/ HTTP' /var/log/nginx/access.log`.
    MAX — ссылка из приложения, не по `@username`.
 3. Скриншоты, ролик и PDF соответствуют текущему интерфейсу: после правок
    карточки/прайса пересобрать `build_loop.py`, `build_video.py` и PDF.

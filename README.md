@@ -1,14 +1,14 @@
-﻿# kpbot
+# kpbot
 
 Сервис для оптового поставщика: **письмо с заявкой → КП с расчётом по прайсу
 1С → счёт/УПД/акт → документ в 1С**, плюс кабинет покупателя.
 
 Версия **0.2.1**, состояние — рабочий пилот на сервере, не публичный SaaS.
-860 тестов, прод-матрица 148 ячеек / 0 провалов, `doctor` 0 ошибок
-(локально 4 предупреждения).
+863 теста, прод-матрица 148 ячеек / 0 провалов, `doctor` 0/0 на проде.
 
 **Лендинг:** https://debtcrm.duckdns.org:8443/promo/ · PDF для письма —
-`presentation/kpbot-one-pager.pdf`
+`presentation/kpbot-one-pager.pdf`. Клики Telegram считаются через
+`/promo/tg` (nginx-лог), просмотры — по `access.log`; без cookie и JS.
 
 - Что это и для кого — [docs/PRODUCT.md](docs/PRODUCT.md)
 - Куда движемся — [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -19,8 +19,8 @@
 - История проверок и решений — [docs/HISTORY.md](docs/HISTORY.md)
 - Реестр дефектов — [docs/BUGS.md](docs/BUGS.md)
 - ТЗ следующему агенту — [docs/HANDOVER_AI.md](docs/HANDOVER_AI.md)
-- Аудит 01.12.2026 — [docs/AUDIT_2026-12-01.md](docs/AUDIT_2026-12-01.md)
 - Замер разбора на корпусе — [docs/CORPUS_2026-12-01.md](docs/CORPUS_2026-12-01.md)
+- Исторические аудиты и пентесты — [docs/archive/](docs/archive/)
 - Презентация и скриншоты — [presentation/README.md](presentation/README.md)
 
 ## Быстрый старт
@@ -42,7 +42,7 @@ python -m kpbot.cli serve         # интерфейс на http://127.0.0.1:800
 ## Проверки
 
 ```bash
-python -m unittest discover -s tests    # 860 тестов
+python -m unittest discover -s tests    # 863 теста
 python scripts/check_docs_links.py      # ссылки в документации
 python scripts/doctor.py                # окружение и настройки
 python scripts/smoke.py --url http://127.0.0.1:8100   # 8 быстрых проверок
@@ -69,7 +69,7 @@ scripts/          деплой, doctor, smoke, браузерный харнес
 tests/            изолированный прогон: свой каталог данных, без .env и сети
 data/             базы SQLite, прайс, документы (не в git)
 deploy/           systemd-юниты, HTTP-сервис 1С, конфиги
-docs/             документация (10 файлов, см. карту выше)
+docs/             документация (10 актуальных файлов + архив)
 presentation/     презентация, скриншоты, PDF для показа
 ```
 
