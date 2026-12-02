@@ -51,8 +51,10 @@ jobs:
       - name: gitleaks
         run: |
           set -euo pipefail
-          ARCHIVE=$(curl -sSf https://api.github.com/repos/gitleaks/gitleaks/releases/latest \
-            | grep -o 'https://[^"]*linux_x64.tar.gz' | head -1)
+          # Версия закреплена прямым URL: api.github.com/repos/.../releases/latest
+          # периодически отдаёт 403 по лимиту и роняет проверку не по секретам.
+          GITLEAKS_VERSION=8.30.1
+          ARCHIVE="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "скачиваю: $ARCHIVE"
           curl -sSfL "$ARCHIVE" -o gitleaks.tar.gz
           tar -xzf gitleaks.tar.gz gitleaks
