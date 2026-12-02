@@ -21,4 +21,7 @@ regexes = [
   '''dev-api-key-change-me''',
   '''dev-password''',
   '''dev-session-secret-change-me''',
+  '''pentest-owner-key-0123456789abcdef''',
+  '''pentest-session-secret-0123456789abcdef''',
+  '''pentest-ui-pass''',
 ]
