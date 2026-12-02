@@ -117,6 +117,23 @@
   /* video */
   .video-card{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; margin-top:32px}
   .video-card video{display:block; width:100%; height:auto; background:#000}
+  /* Видео влетает слева снизу, когда до него доскроллили. Чистый CSS:
+     без JS и без изменения CSP; в браузерах без scroll-timeline просто
+     показывается сразу. */
+  @keyframes video-in{
+    from{opacity:0; transform:translate(-56px,96px) scale(.97)}
+    to{opacity:1; transform:translate(0,0) scale(1)}
+  }
+  @supports (animation-timeline: view()){
+    .video-card{
+      animation:video-in linear both;
+      animation-timeline:view();
+      animation-range:entry 0% entry 38%;
+    }
+    @media (prefers-reduced-motion:reduce){
+      .video-card{animation:none}
+    }
+  }
   .video-meta{display:flex; flex-wrap:wrap; gap:10px 22px; align-items:center; justify-content:space-between; padding:16px 20px; color:var(--muted); font-size:14px}
   .video-meta b{color:var(--text); font-weight:600}
 
@@ -197,8 +214,8 @@
       <div class="shot tall">
         <div class="shot-bar"><span></span><span></span><span></span><em>kpbot · демо, 7 секунд</em></div>
         <picture>
-          <source srcset="assets/demo-loop.webp" type="image/webp">
-          <img src="assets/demo-poster.png" alt="Демо kpbot: письмо с заявкой, коммерческое предложение и счёт в 1С" width="1000" height="625">
+          <source srcset="assets/demo-loop.webp?v=20261202b" type="image/webp">
+          <img src="assets/demo-poster.png?v=20261202b" alt="Демо kpbot: письмо с заявкой, коммерческое предложение и счёт в 1С" width="1000" height="625">
         </picture>
       </div>
     </div>
@@ -211,7 +228,7 @@
       <p class="lead" style="margin-top:16px">Заявка собирается из письма, КП считается по прайсу, счёт уходит в 1С. Ниже — реальные экраны сервиса.</p>
       <div class="grid-3">
         <div class="card">
-          <a class="pic" href="assets/zayavka-crop.png" target="_blank" rel="noopener"><img src="assets/zayavka-crop.png" alt="Карточка заявки с позициями и расчётом" loading="lazy" width="1600" height="1250"></a>
+          <a class="pic" href="assets/zayavka-crop.png" target="_blank" rel="noopener"><img src="assets/zayavka-crop.png" alt="Карточка заявки с позициями и расчётом" loading="lazy" width="1152" height="900"></a>
           <div class="body">
             <h3>Заявка</h3>
             <p>Письмо, вложения и разобранные строки. «Похоже» и «не найдено» подсвечены — их правит человек.</p>
@@ -242,9 +259,9 @@
       <h2>Что происходит с заявкой — на реальных экранах</h2>
       <p class="lead" style="margin-top:16px">Письмо, разбор строк, КП с НДС, счёт в 1С, прайс, админка и отчёт. Без актёров и ускорений: запись собрана из настоящих экранов сервиса.</p>
       <div class="video-card">
-        <video controls preload="none" playsinline poster="assets/overview-poster.jpg?v=20261202" width="1280" height="800">
-          <source src="assets/overview.mp4?v=20261202" type="video/mp4">
-          Ваш браузер не показывает видео — <a href="assets/overview.mp4?v=20261202">скачать обзор (1:19, MP4)</a>.
+        <video controls preload="none" playsinline poster="assets/overview-poster.jpg?v=20261202b" width="1280" height="800">
+          <source src="assets/overview.mp4?v=20261202b" type="video/mp4">
+          Ваш браузер не показывает видео — <a href="assets/overview.mp4?v=20261202b">скачать обзор (1:19, MP4)</a>.
         </video>
         <div class="video-meta">
           <span><b>1:19</b> · демо-база, реальные экраны</span>

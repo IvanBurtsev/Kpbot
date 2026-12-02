@@ -20,6 +20,7 @@ W, H = 1280, 800
 FPS = 25
 SCENE_FRAMES = 280
 FADE_FRAMES = 20
+ENTRY_FRAMES = 34
 
 BG = (15, 26, 46)
 PANEL = (17, 29, 51)
@@ -71,9 +72,18 @@ def title_frame(subtitle: str) -> Image.Image:
     return canvas
 
 
-def scene_frame(path: Path, caption: str, zoom: float) -> Image.Image:
+def scene_frame(
+    path: Path,
+    caption: str,
+    zoom: float,
+    *,
+    dx: int = 0,
+    dy: int = 0,
+    opacity: float = 1.0,
+) -> Image.Image:
     canvas = Image.new("RGB", (W, H), BG)
-    draw = ImageDraw.Draw(canvas)
+    card = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(card)
     draw.rounded_rectangle((44, 34, W - 44, H - 108), radius=16, fill=PANEL, outline=LINE)
     for i in range(3):
         draw.ellipse((66 + i * 22, 52, 78 + i * 22, 64), fill=(42, 58, 88))
@@ -87,13 +97,28 @@ def scene_frame(path: Path, caption: str, zoom: float) -> Image.Image:
     )
     x = 44 + (W - 88 - scaled.width) // 2
     y = 86 + max(0, (area_h - scaled.height) // 2)
-    canvas.paste(scaled, (x, y))
+    card.paste(scaled, (x, y))
 
-    draw.rectangle((44, H - 108, W - 44, H - 46), fill=(11, 18, 32))
-    draw.ellipse((64, H - 86, 78, H - 72), fill=GOLD)
-    draw.text((94, H - 92), caption, font=CAPTION, fill=FG)
-    draw.text((W - 330, H - 84), "демо · реальные экраны", font=SMALL, fill=MUTED)
+    draw.rectangle((44, H - 154, W - 44, H - 92), fill=(11, 18, 32))
+    draw.ellipse((64, H - 132, 78, H - 118), fill=GOLD)
+    draw.text((94, H - 138), caption, font=CAPTION, fill=FG)
+    draw.text((W - 330, H - 130), "демо · реальные экраны", font=SMALL, fill=MUTED)
+
+    if opacity < 1.0:
+        alpha = card.getchannel("A").point(lambda value: int(value * opacity))
+        card.putalpha(alpha)
+    canvas.paste(card, (dx, dy), card)
     return canvas
+
+
+def play_poster() -> Image.Image:
+    """Постер для видео: реальный экран с крупной кнопкой Play, а не пустой плеер."""
+    frame = scene_frame(SCENES[0][0], SCENES[0][1], 1.0)
+    draw = ImageDraw.Draw(frame)
+    cx, cy = W // 2, H // 2
+    draw.ellipse((cx - 44, cy - 44, cx + 44, cy + 44), fill=GOLD)
+    draw.polygon([(cx - 13, cy - 22), (cx - 13, cy + 22), (cx + 24, cy)], fill=BG)
+    return frame
 
 
 def frames():
@@ -106,7 +131,19 @@ def frames():
         last = None
         for step in range(SCENE_FRAMES):
             zoom = 1.0 + 0.045 * (step / (SCENE_FRAMES - 1))
-            last = scene_frame(path, caption, zoom)
+            # Сцена влетает слева снизу: первые ~1,4 с карточка едет в кадр
+            # и проявляется. Так переходы читаются как движение, а не как
+            # резкая смена статичных слайдов.
+            if step < ENTRY_FRAMES:
+                t = step / ENTRY_FRAMES
+                ease = 1 - (1 - t) ** 3
+                dx = int(-130 * (1 - ease))
+                dy = int(95 * (1 - ease))
+                opacity = min(1.0, 0.25 + 0.75 * t)
+            else:
+                dx = dy = 0
+                opacity = 1.0
+            last = scene_frame(path, caption, zoom, dx=dx, dy=dy, opacity=opacity)
             yield last
         nxt = scene_frame(next_path, next_caption, 1.0)
         for step in range(1, FADE_FRAMES + 1):
@@ -131,12 +168,9 @@ def main() -> int:
         "-movflags", "+faststart", str(out),
     ]
     process = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    play_poster().save(poster, quality=86)
     count = 0
-    first_saved = False
     for frame in frames():
-        if not first_saved:
-            frame.save(poster, quality=86)
-            first_saved = True
         process.stdin.write(frame.tobytes())
         count += 1
     process.stdin.close()
