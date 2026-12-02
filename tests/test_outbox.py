@@ -54,12 +54,61 @@ class OutboxTest(unittest.TestCase):
         self.assertIn("таймаут", item["last_error"])
         store.mark_sent(message_id)
 
-    def test_after_five_attempts_message_leaves_queue(self) -> None:
-        message_id = store.enqueue_message(rfq_id="c" * 32, to_addr="z@z.ru", subject="s", body="b")
-        for _ in range(4):
+    def test_after_five_attempts_message_is_cancelled(self) -> None:
+        before = store.outbox_stats()["pending"]
+        message_id = store.enqueue_message(
+            rfq_id="c" * 32, to_addr="z@z.ru", subject="s", body="b"
+        )
+        for _ in range(3):
             store.mark_attempt_failed(message_id, "ошибка")
+        self.assertTrue(
+            [i for i in store.pending_messages(100) if i["id"] == message_id],
+            "после трёх повторов письмо ещё в очереди",
+        )
+        store.mark_attempt_failed(message_id, "последняя ошибка")
         self.assertFalse([i for i in store.pending_messages(100) if i["id"] == message_id])
-        store.mark_sent(message_id)
+        with store._connect() as conn:
+            row = conn.execute(
+                "SELECT attempts, cancelled_at, last_error FROM outbox WHERE id = ?",
+                (message_id,),
+            ).fetchone()
+        self.assertEqual(row["attempts"], 5)
+        self.assertIsNotNone(row["cancelled_at"], "пятая попытка должна снимать письмо")
+        self.assertIn("5 попыток", row["last_error"])
+        self.assertEqual(store.outbox_stats()["pending"], before)
+
+    def test_startup_retires_old_dead_letters(self) -> None:
+        """База, где «зомби» уже накопились, чистится при следующем старте."""
+        import uuid
+
+        from kpbot import store as store_module
+        from kpbot.store import Store
+
+        db = support.subdir("outbox") / f"dead-{uuid.uuid4().hex[:8]}.sqlite3"
+        first = Store(db)
+        with first._connect() as conn, conn:
+            conn.execute(
+                "INSERT INTO outbox(rfq_id, to_addr, subject, body, attempts,"
+                " last_error, created_at) VALUES (?, ?, ?, ?, 5, ?, ?)",
+                (
+                    "f" * 32,
+                    "dead@example.ru",
+                    "КП",
+                    "текст",
+                    "таймаут",
+                    "2026-12-01T00:00:00+00:00",
+                ),
+            )
+        store_module._INITIALIZED.discard(str(db.resolve()))
+        fresh = Store(db)
+        with fresh._connect() as conn:
+            row = conn.execute(
+                "SELECT cancelled_at, last_error FROM outbox WHERE rfq_id = ?",
+                ("f" * 32,),
+            ).fetchone()
+        self.assertIsNotNone(row["cancelled_at"])
+        self.assertIn("снято", row["last_error"])
+        self.assertEqual(fresh.outbox_stats()["pending"], 0)
 
 
 class OutboxDedupeTest(unittest.TestCase):

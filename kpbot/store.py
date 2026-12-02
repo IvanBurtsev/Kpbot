@@ -346,6 +346,7 @@ class Store:
                     pass
                 self._backfill_search_text(conn)
                 self._dedupe_outbox(conn)
+                self._retire_dead_outbox(conn)
             _INITIALIZED.add(key)
 
     @staticmethod
@@ -365,6 +366,25 @@ class Store:
                 "   GROUP BY rfq_id"
                 " )",
                 (utcnow(),),
+            )
+        except sqlite3.OperationalError:
+            # База старше колонки cancelled_at: ALTER выше мог не примениться.
+            pass
+
+    @staticmethod
+    def _retire_dead_outbox(conn: sqlite3.Connection) -> None:
+        """Снимает письма, исчерпавшие пять попыток, при старте.
+
+        `pending_messages()` такие письма уже не отдаёт, но в `outbox_stats()`
+        они навсегда оставались `pending` и выглядели как «очередь не пуста».
+        Здесь закрываем старые базы, где такие строки успели накопиться.
+        """
+        try:
+            conn.execute(
+                "UPDATE outbox SET cancelled_at = ?,"
+                " last_error = CASE WHEN last_error = '' THEN ? ELSE last_error || ? END"
+                " WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts >= 5",
+                (utcnow(), "снято при запуске: 5 неудачных попыток", " — снято: 5 попыток"),
             )
         except sqlite3.OperationalError:
             # База старше колонки cancelled_at: ALTER выше мог не примениться.
@@ -1250,10 +1270,25 @@ class Store:
             conn.execute("UPDATE outbox SET sent_at = ? WHERE id = ?", (utcnow(), message_id))
 
     def mark_attempt_failed(self, message_id: int, error: str) -> None:
+        """Считает неудачную попытку; исчерпание пяти снимает письмо с очереди.
+
+        Раньше после пятой попытки письмо просто переставало попадать в
+        `pending_messages()`, но оставалось `pending` в статистике навсегда:
+        «зомби», которое никто не отправит и никто не снимет.
+        """
+        detail = error[:240]
         with closing(self._connect()) as conn, conn:
             conn.execute(
-                "UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?",
-                (error[:300], message_id),
+                "UPDATE outbox SET attempts = attempts + 1,"
+                " last_error = CASE WHEN attempts + 1 >= 5 THEN ? ELSE ? END,"
+                " cancelled_at = CASE WHEN attempts + 1 >= 5 THEN ? ELSE cancelled_at END"
+                " WHERE id = ? AND sent_at IS NULL AND cancelled_at IS NULL",
+                (
+                    f"{detail} — 5 попыток, снято автоматически",
+                    detail,
+                    utcnow(),
+                    message_id,
+                ),
             )
 
     def outbox_stats(self) -> dict:
