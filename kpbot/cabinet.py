@@ -36,6 +36,7 @@ from .domain import LineStatus, PriceItem, Quote, RfqLine, ValidationError, mone
 from .pipeline import Pipeline, calc_settings, tenant_out_dir
 from .mailer import MailError, Mailer
 from .mailparse import ParsedEmail
+from .messages import MESSAGE_PARAMS, is_signed
 from .render import date_local, html_to_pdf, render_template
 from .security import (
     RateLimiter,
@@ -153,6 +154,12 @@ def _page(request: Request, template: str, *, code: int = 200, **context) -> HTM
     company = context.pop("company", None)
     if company is None and user:
         company = _company(request, user)
+    # То же правило, что в админке: плашка показывается только из подписанного
+    # адреса, иначе ссылкой можно нарисовать клиенту любой текст (B-070).
+    if not is_signed(request.url.path, list(request.query_params.multi_items()), settings.session_secret):
+        for key in MESSAGE_PARAMS:
+            if key in context:
+                context[key] = ""
     # Подсветка текущего пункта меню: без неё клиент не понимает, где он.
     active = ""
     for name in ("catalog", "cart", "orders", "password"):

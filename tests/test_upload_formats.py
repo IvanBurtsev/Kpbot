@@ -58,22 +58,27 @@ class ManualUploadTest(unittest.TestCase):
 
     def test_zero_size_file_is_a_message_not_500(self) -> None:
         response = self.upload("empty.txt", b"")
-        self.assertIn(response.status_code, (400, 422), response.text[:200])
-        self.assertNotIn("Traceback", response.text)
+        # B-071: отказ уходит редиректом на GET, текст — на странице.
+        self.assertEqual(response.status_code, 303, response.text[:200])
+        page = self.client.get(response.headers["location"])
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("Traceback", page.text)
         self.assertTrue(
-            "файл" in response.text.lower() or "письм" in response.text.lower(),
+            "файл" in page.text.lower() or "письм" in page.text.lower(),
             "нет понятного сообщения о пустом файле",
         )
 
     def test_wrong_extension_is_rejected_with_message(self) -> None:
         response = self.upload("scan.pdf", b"%PDF-1.7")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("только .eml и .txt", response.text)
+        self.assertEqual(response.status_code, 303)
+        page = self.client.get(response.headers["location"])
+        self.assertIn("только .eml и .txt", page.text)
 
     def test_file_without_positions_is_not_an_rfq(self) -> None:
         response = self.upload("hello.txt", "Здравствуйте! Пришлите, пожалуйста, прайс.".encode("utf-8"))
-        self.assertEqual(response.status_code, 422)
-        self.assertIn("не найдено ни одной позиции", response.text)
+        self.assertEqual(response.status_code, 303)
+        page = self.client.get(response.headers["location"])
+        self.assertIn("не найдено ни одной позиции", page.text)
 
 
 if __name__ == "__main__":

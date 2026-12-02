@@ -110,8 +110,9 @@ class UploadRouteTest(unittest.TestCase):
             data={"csrf_token": token},
             files={"file": ("letter.eml", io.BytesIO(b"\x00\x01binary"), "message/rfc822")},
         )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("двоичные", response.text)
+        self.assertEqual(response.status_code, 303)
+        page = self.client.get(response.headers["location"])
+        self.assertIn("двоичные", page.text)
 
     def test_upload_forms_have_pick_and_submit_buttons(self) -> None:
         """Кнопка отправки ждёт файл, а «Выбрать файл» открывает диалог."""

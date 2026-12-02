@@ -78,6 +78,7 @@ from .security import (
     verify_session,
 )
 from .login_guard import LoginGuard
+from .messages import MESSAGE_PARAMS, is_signed, sign_location
 from .users import ROLE_ADMIN, User, check_role, normalize_email
 from .store import REVIEW_STATUSES, Store
 from .tenancy import get_registry
@@ -204,6 +205,14 @@ async def hardening(request: Request, call_next):
         _CURRENT_REQUEST.reset(request_token)
         client_db.reset(client_token)
         supplier_db.reset(tenant_token)
+    # Сообщение для человека (flash/error/warning) едет в адресе редиректа —
+    # подписываем его здесь, чтобы страница показывала только текст сервиса
+    # (B-070). Подпись ставится один раз, на готовый `Location`.
+    location = response.headers.get("location")
+    if location and 300 <= response.status_code < 400:
+        signed = sign_location(location, settings.session_secret)
+        if signed != location:
+            response.headers["location"] = signed
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
@@ -464,6 +473,16 @@ def inbox_error_page(
     )
 
 
+def _upload_error(error: str) -> RedirectResponse:
+    """Ошибка загрузки письма — редирект на GET, а не ответ на POST.
+
+    Раньше отказ приходил страницей прямо на `POST /ui/upload`: F5 предлагал
+    «отправить форму повторно», хотя файл уже отклонён (B-071). Теперь как у
+    входа после B-065: POST → 303 → обычный GET `/ui?error=…` с красной плашкой.
+    """
+    return RedirectResponse(f"/ui?error={quote(error)}", status_code=status.HTTP_303_SEE_OTHER)
+
+
 def rate_key(request: Request) -> str:
     """Лимит считаем по пользователю, иначе несколько менеджеров за одним IP делят квоту."""
     user = current_user(request)
@@ -651,6 +670,14 @@ def is_admin_request(request: Request) -> bool:
 def page(name: str, request: Request, *, code: int = 200, **context: object) -> HTMLResponse:
     session = session_of(request)
     user = current_user(request)
+    # Плашка рисуется только из подписанного адреса: чужой текст, вставленный
+    # в ссылку (`/ui?flash=заявка одобрена`), до страницы не доходит (B-070).
+    # Сообщения, которые обработчик положил сам (ошибки формы после POST), в
+    # адресе не стоят и остаются как есть.
+    if not is_signed(request.url.path, list(request.query_params.multi_items()), settings.session_secret):
+        for key in MESSAGE_PARAMS:
+            if key in context:
+                context[key] = ""
     body = render_template(
         name,
         authenticated=is_authenticated(request),
@@ -833,7 +860,7 @@ def _with_sender_names(rfqs: list[dict]) -> list[dict]:
 
 
 @app.get("/ui", response_class=HTMLResponse)
-def ui_inbox(request: Request, flash: str = ""):
+def ui_inbox(request: Request, flash: str = "", error: str = ""):
     if not is_authenticated(request):
         return login_redirect(request)
     user = current_user(request)
@@ -864,7 +891,7 @@ def ui_inbox(request: Request, flash: str = ""):
         users=store.users() if (user and user.is_admin) else [],
         report=store.report(30, assignee=scope),
         flash=flash[:200],
-        error=status_error,
+        error=(error or status_error)[:300],
         q=query,
         status_filter=status_filter,
         page_number=page_number,
@@ -1251,15 +1278,15 @@ async def ui_upload(request: Request, file: UploadFile | None = None):
     display_name = raw_name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1][:200]
     filename = display_name.lower()
     if not filename:
-        return inbox_error_page(request, code=400, error="выберите файл .eml или .txt")
+        return _upload_error("выберите файл .eml или .txt")
     raw = await file.read(settings.max_upload_bytes + 1)
     if len(raw) > settings.max_upload_bytes:
-        return inbox_error_page(request, code=413, error=_file_too_big())
+        return _upload_error(_file_too_big())
     _kind, problem = check_upload(
         display_name, raw, allowed=("eml", "txt"), limit=settings.max_upload_bytes
     )
     if problem:
-        return inbox_error_page(request, code=400, error=problem)
+        return _upload_error(problem)
     try:
         result = await run_in_threadpool(
             pipeline.process_eml_bytes,
@@ -1268,12 +1295,11 @@ async def ui_upload(request: Request, file: UploadFile | None = None):
             source_name=display_name,
         )
     except NotAnRfq:
-        return inbox_error_page(
-            request, code=422,
-            error="в письме не найдено ни одной позиции с количеством — это не заявка",
+        return _upload_error(
+            "в письме не найдено ни одной позиции с количеством — это не заявка"
         )
     except ValueError as exc:
-        return inbox_error_page(request, code=400, error=str(exc))
+        return _upload_error(str(exc))
 
     target = f"/ui/rfq/{result.rfq_id}"
     flash = "письмо уже было обработано" if result.duplicate else "письмо разобрано"

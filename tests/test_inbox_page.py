@@ -167,8 +167,11 @@ class InboxPageTest(unittest.TestCase):
             data={"csrf_token": token},
             files={"file": ("virus.zip", b"PK\x03\x04", "application/zip")},
         )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("Заявок за 30 дней", response.text)
+        # B-071: отказ — редирект на GET, чтобы F5 не просил повторную отправку.
+        self.assertEqual(response.status_code, 303)
+        page = self.client.get(response.headers["location"])
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Заявок за 30 дней", page.text)
 
     # ---------- ошибки и фильтры ----------
 
@@ -179,10 +182,12 @@ class InboxPageTest(unittest.TestCase):
             data={"csrf_token": token},
             files={"file": ("virus.zip", b"PK\x03\x04", "application/zip")},
         )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("Заявка альфа", response.text)
-        self.assertNotIn(self.foreign_id, response.text)
-        self.assertNotIn("Материалы чужие", response.text)
+        self.assertEqual(response.status_code, 303)
+        page = self.client.get(response.headers["location"])
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Заявка альфа", page.text)
+        self.assertNotIn(self.foreign_id, page.text)
+        self.assertNotIn("Материалы чужие", page.text)
 
     def test_txt_upload_with_cyrillic_works(self) -> None:
         """Текстовый файл: кириллица декодируется, имя сохраняет регистр."""
@@ -205,10 +210,12 @@ class InboxPageTest(unittest.TestCase):
         """Форма без файла: подсказка по-русски, а не JSON `{"detail": ...}`."""
         token = _csrf(self.client)
         response = self.client.post("/ui/upload", data={"csrf_token": token})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("text/html", response.headers["content-type"])
-        self.assertIn("выберите файл", response.text)
-        self.assertNotIn('"detail"', response.text)
+        self.assertEqual(response.status_code, 303)
+        page = self.client.get(response.headers["location"])
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("text/html", page.headers["content-type"])
+        self.assertIn("выберите файл", page.text)
+        self.assertNotIn('"detail"', page.text)
 
     def test_form_validation_error_is_a_page_not_json(self) -> None:
         """Битый параметр маршрута не должен показывать браузеру JSON FastAPI."""
