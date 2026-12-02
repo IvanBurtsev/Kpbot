@@ -7,8 +7,9 @@
 863 теста, прод-матрица 148 ячеек / 0 провалов, `doctor` 0/0 на проде.
 
 **Лендинг:** https://debtcrm.duckdns.org:8443/promo/ · PDF для письма —
-`presentation/kpbot-one-pager.pdf`. Клики Telegram считаются через
-`/promo/tg` (nginx-лог), просмотры — по `access.log`; без cookie и JS.
+`presentation/kpbot-one-pager.pdf`. Аналитика: Яндекс.Метрика № 114830467
+(только после «Принять» в cookie-баннере), клики Telegram — через `/promo/tg`,
+просмотры — по `access.log`.
 
 - Что это и для кого — [docs/PRODUCT.md](docs/PRODUCT.md)
 - Куда движемся — [docs/ROADMAP.md](docs/ROADMAP.md)
@@ -19,6 +20,7 @@
 - История проверок и решений — [docs/HISTORY.md](docs/HISTORY.md)
 - Реестр дефектов — [docs/BUGS.md](docs/BUGS.md)
 - ТЗ следующему агенту — [docs/HANDOVER_AI.md](docs/HANDOVER_AI.md)
+- Правила для агентов — [AGENTS.md](AGENTS.md)
 - Замер разбора на корпусе — [docs/CORPUS_2026-12-01.md](docs/CORPUS_2026-12-01.md)
 - Исторические аудиты и пентесты — [docs/archive/](docs/archive/)
 - Презентация и скриншоты — [presentation/README.md](presentation/README.md)
