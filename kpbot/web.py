@@ -1016,10 +1016,6 @@ def _duration_text(seconds: int) -> str:
     return f"{minutes} {_plural(minutes, 'минуту', 'минуты', 'минут')}"
 
 
-def _blocked_message(seconds: int, base: str) -> str:
-    return f"{base} Попробуйте через {_duration_text(seconds)}."
-
-
 def login_error_redirect(code: str, email: str = "") -> RedirectResponse:
     """Неудачный вход — редирект на обычный GET, а не страница с кодом 401.
 
@@ -1064,8 +1060,7 @@ async def ui_login_form(request: Request):
         # передаётся в адресе.
         wait = login_guard.check(email, client_ip(request))
         if wait:
-            base = LOGIN_ERRORS["wait"] if code not in ("blocked", "wait") else LOGIN_ERRORS[code]
-            error = _blocked_message(wait, base)
+            error = LOGIN_ERRORS["wait"] if code not in ("blocked", "wait") else LOGIN_ERRORS[code]
             status_code = status.HTTP_429_TOO_MANY_REQUESTS
         elif code == "bad":
             left = login_guard.left(email, client_ip(request))
@@ -1074,7 +1069,16 @@ async def ui_login_form(request: Request):
                     f". Осталось {left} "
                     f"{_plural(left, 'попытка', 'попытки', 'попыток')} до временной блокировки"
                 )
-    response = page("login.html", request, code=status_code, error=error, email=email)
+    response = page(
+        "login.html",
+        request,
+        code=status_code,
+        error=error,
+        email=email,
+        # Секунды уходят в разметку, чтобы обратный отсчёт тикал в браузере.
+        blocked_seconds=wait,
+        blocked_text=_duration_text(wait) if wait else "",
+    )
     if wait:
         response.headers["Retry-After"] = str(wait)
     if request.cookies.get(LOGIN_EMAIL_COOKIE):

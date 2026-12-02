@@ -202,6 +202,11 @@ class LoginPageTest(unittest.TestCase):
         self.assertEqual(page.status_code, 429)
         self.assertIn("временно заблокирован", page.text)
         self.assertTrue(page.headers.get("retry-after"))
+        # Время уходит в разметку, чтобы браузер тикал сам (B-067).
+        match = re.search(r'data-countdown="(\d+)"', page.text)
+        self.assertIsNotNone(match, "нет обратного отсчёта в разметке")
+        self.assertEqual(int(match.group(1)), 60)
+        self.assertIn("60 секунд", page.text)
 
     def test_block_ignores_the_correct_password(self) -> None:
         """Пока идёт блокировка, верный пароль тоже не пускает — иначе она бессмысленна."""

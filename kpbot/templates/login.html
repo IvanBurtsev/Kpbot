@@ -8,7 +8,10 @@
   <p class="warn small">Вы входите в базу клиента «{{ tenant_name }}» — не в основную.</p>
   {% endif %}
   <p class="muted">Интерфейс показывает персональные данные из писем, поэтому закрыт паролем.</p>
-  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  {% if error %}
+  <p class="error">{{ error }}{% if blocked_seconds %} Попробуйте через
+    <b data-countdown="{{ blocked_seconds }}">{{ blocked_text }}</b>.{% endif %}</p>
+  {% endif %}
   <form method="post" action="/ui/login" class="stack">
     <label>Логин (e-mail)
       {# Вход одним паролем выключен (прод): без почты войти нельзя, поэтому поле

@@ -240,3 +240,52 @@
     });
   });
 })();
+
+// Обратный отсчёт на странице блокировки входа. Сервер присылает, сколько
+// секунд осталось, — а тикать должно в браузере: иначе человек видит одно и то
+// же «Попробуйте через 16 секунд», пока сам не обновит страницу.
+// Считаем от момента загрузки к Date.now(): в фоновой вкладке таймер
+// «засыпает», а по часам время всё равно идёт.
+(function () {
+  var node = document.querySelector("[data-countdown]");
+  if (!node) return;
+
+  var total = parseInt(node.getAttribute("data-countdown"), 10);
+  if (!isFinite(total) || total <= 0) return;
+  var started = Date.now();
+
+  function plural(n, one, few, many) {
+    var n10 = n % 10;
+    var n100 = n % 100;
+    if (n10 === 1 && n100 !== 11) return one;
+    if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return few;
+    return many;
+  }
+
+  function human(seconds) {
+    if (seconds < 90) {
+      return seconds + " " + plural(seconds, "секунду", "секунды", "секунд");
+    }
+    var minutes = Math.floor(seconds / 60);
+    var rest = seconds % 60;
+    var text = minutes + " " + plural(minutes, "минуту", "минуты", "минут");
+    if (rest > 0) {
+      text += " " + rest + " " + plural(rest, "секунду", "секунды", "секунд");
+    }
+    return text;
+  }
+
+  function tick() {
+    var left = total - Math.floor((Date.now() - started) / 1000);
+    if (left <= 0) {
+      // Время вышло — показываем чистую форму без «заблокировано».
+      window.location.replace("/ui/login");
+      return;
+    }
+    node.textContent = human(left);
+  }
+
+  tick();
+  window.setInterval(tick, 250);
+  document.addEventListener("visibilitychange", tick);
+})();
