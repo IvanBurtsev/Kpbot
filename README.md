@@ -19,6 +19,7 @@
 - 152-ФЗ: шаблоны документов — [docs/LEGAL.md](docs/LEGAL.md)
 - История проверок и решений — [docs/HISTORY.md](docs/HISTORY.md)
 - Реестр дефектов — [docs/BUGS.md](docs/BUGS.md)
+- Постраничный аудит интерфейса — [docs/PAGE_AUDIT.md](docs/PAGE_AUDIT.md)
 - ТЗ следующему агенту — [docs/HANDOVER_AI.md](docs/HANDOVER_AI.md)
 - Правила для агентов — [AGENTS.md](AGENTS.md)
 - Замер разбора на корпусе — [docs/CORPUS_2026-12-01.md](docs/CORPUS_2026-12-01.md)

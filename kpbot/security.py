@@ -158,29 +158,63 @@ def verify_csrf(secret: str, session: str | None, token: str | None) -> bool:
 class RateLimiter:
     """Скользящее окно в памяти. Для одного процесса этого достаточно."""
 
+    WINDOW = 60.0
+
     def __init__(self, per_minute: int) -> None:
         self.per_minute = max(1, per_minute)
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
 
     def allow(self, key: str) -> bool:
+        """Проверить и записать попытку одной операцией (без гонки между ними)."""
         now = time.monotonic()
-        window = 60.0
         with self._lock:
             bucket = self._hits.setdefault(key, deque())
-            while bucket and now - bucket[0] > window:
-                bucket.popleft()
+            self._expire(bucket, now)
             if len(bucket) >= self.per_minute:
                 return False
             bucket.append(now)
-            if len(self._hits) > 10_000:
-                # Не сбрасываем счётчики всем (это способ обойти лимит), а выкидываем
-                # только записи, которые уже не влияют на окно, и самые старые.
-                stale = [k for k, hits in self._hits.items() if not hits or now - hits[-1] > window]
-                for stale_key in stale:
-                    self._hits.pop(stale_key, None)
-                if len(self._hits) > 10_000:
-                    oldest = sorted(self._hits.items(), key=lambda pair: pair[1][-1])
-                    for stale_key, _ in oldest[: len(oldest) // 4]:
-                        self._hits.pop(stale_key, None)
+            self._prune(now)
             return True
+
+    def check(self, key: str) -> bool:
+        """Только проверить, не записывая попытку.
+
+        Нужно входу: успешный вход не должен тратить квоту попыток. Иначе офис
+        за одним адресом (NAT) упирается в лимит на десятом сотруднике и видит
+        «слишком много попыток», хотя пароли у всех верные.
+        """
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._hits.get(key)
+            if not bucket:
+                return True
+            self._expire(bucket, now)
+            return len(bucket) < self.per_minute
+
+    def hit(self, key: str) -> None:
+        """Записать неудачную попытку (после проверки `check`)."""
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._hits.setdefault(key, deque())
+            self._expire(bucket, now)
+            bucket.append(now)
+            self._prune(now)
+
+    @staticmethod
+    def _expire(bucket: deque[float], now: float) -> None:
+        while bucket and now - bucket[0] > RateLimiter.WINDOW:
+            bucket.popleft()
+
+    def _prune(self, now: float) -> None:
+        if len(self._hits) <= 10_000:
+            return
+        # Не сбрасываем счётчики всем (это способ обойти лимит), а выкидываем
+        # только записи, которые уже не влияют на окно, и самые старые.
+        stale = [k for k, hits in self._hits.items() if not hits or now - hits[-1] > self.WINDOW]
+        for stale_key in stale:
+            self._hits.pop(stale_key, None)
+        if len(self._hits) > 10_000:
+            oldest = sorted(self._hits.items(), key=lambda pair: pair[1][-1])
+            for stale_key, _ in oldest[: len(oldest) // 4]:
+                self._hits.pop(stale_key, None)

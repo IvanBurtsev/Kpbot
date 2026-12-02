@@ -519,7 +519,8 @@ class MatrixCase(unittest.TestCase):
     def test_login_rejects_wrong_password_and_allows_manager(self) -> None:
         client = TestClient(app, follow_redirects=False)
         bad = client.post("/ui/login", data={"email": self.manager_email, "password": "нет"})
-        self.assertEqual(bad.status_code, 401)
+        self.assertEqual(bad.status_code, 303, bad.text)
+        self.assertIn("/ui/login?e=bad", bad.headers["location"])
         good = client.post("/ui/login", data={
             "email": self.manager_email, "password": self.manager_password,
         })

@@ -77,6 +77,7 @@ from .security import (
     verify_csrf,
     verify_session,
 )
+from .login_guard import LoginGuard
 from .users import ROLE_ADMIN, User, check_role, normalize_email
 from .store import REVIEW_STATUSES, Store
 from .tenancy import get_registry
@@ -122,6 +123,16 @@ pipeline = Pipeline(store, settings)
 mailer = Mailer(settings)
 limiter = RateLimiter(settings.rate_limit_per_minute)
 login_limiter = RateLimiter(settings.login_rate_limit_per_minute)
+# Отдельно от лимита скорости: серия неудач закрывает вход по логину и по адресу.
+# Лимит «10 в минуту» не останавливает медленный подбор — одна попытка в
+# 7 секунд не набирает окно, и 11 попыток подряд проходят без блокировки.
+login_guard = LoginGuard(
+    limit=settings.login_fail_limit,
+    ip_limit=settings.login_ip_fail_limit,
+    window=settings.login_fail_window_seconds,
+    block=settings.login_block_seconds,
+    max_block=settings.login_block_max_seconds,
+)
 # Один процесс обслуживает отправку КП. Двойной клик «Отправить» проходил все
 # проверки одновременно; журнал писался уже после SMTP, поэтому окно 30 секунд
 # не спасало. Пока письмо летит, заявка помечена «в отправке» в памяти.
@@ -970,11 +981,107 @@ async def ui_review_remember(request: Request, rfq_id: str, idx: int):
     return _review_back(back_status, message)
 
 
+# Тексты ошибок входа. Сообщение передаётся в адресе кодом, а не текстом:
+# иначе через ссылку можно было бы подставить любой текст на нашу страницу.
+LOGIN_ERRORS = {
+    "bad": "неверный логин или пароль",
+    "login": "нужен логин: введите почту пользователя (например admin@local) "
+             "и пароль. Вход одним паролем отключён",
+    "paused": "доступ клиента приостановлен — обратитесь к поставщику",
+    # «blocked» — попытка, которая исчерпала серию и закрыла вход; «wait» —
+    # попытка, которую не пустили, пока блокировка ещё идёт.
+    "blocked": "неверный логин или пароль. Слишком много неудачных попыток — "
+               "вход временно заблокирован.",
+    "wait": "вход временно заблокирован: слишком много неудачных попыток.",
+}
+# Почта для повторного заполнения формы: живёт две минуты и только на пути
+# формы входа. В адрес её не кладём — там история браузера и журнал nginx.
+LOGIN_EMAIL_COOKIE = "kpbot_login_email"
+
+
+def _plural(number: int, one: str, few: str, many: str) -> str:
+    """«1 минуту», «5 минут», «21 минуту» — без «минут» после единицы."""
+    n10, n100 = number % 10, number % 100
+    if n10 == 1 and n100 != 11:
+        return one
+    if 2 <= n10 <= 4 and not 12 <= n100 <= 14:
+        return few
+    return many
+
+
+def _duration_text(seconds: int) -> str:
+    if seconds < 90:
+        return f"{seconds} {_plural(seconds, 'секунду', 'секунды', 'секунд')}"
+    minutes = max(1, round(seconds / 60))
+    return f"{minutes} {_plural(minutes, 'минуту', 'минуты', 'минут')}"
+
+
+def _blocked_message(seconds: int, base: str) -> str:
+    return f"{base} Попробуйте через {_duration_text(seconds)}."
+
+
+def login_error_redirect(code: str, email: str = "") -> RedirectResponse:
+    """Неудачный вход — редирект на обычный GET, а не страница с кодом 401.
+
+    Зачем не просто 200: браузер видит ответ именно на отправку пароля. Chrome
+    в этом случае считает, что пароль сменили, и предлагает «Обновить пароль
+    для …?» — одно нажатие затирает сохранённый верный пароль неверным, после
+    чего человек не может войти и винит сервис. После редиректа итоговая
+    страница получена обычным GET, отправки в ней нет, подсказка не появляется.
+    Заодно F5 не переспрашивает «отправить форму повторно».
+
+    Почта едет в короткоживущей куке, а не в адресе: адрес попадает в историю
+    браузера и в журнал nginx, а почта человека — персональные данные.
+    """
+    response = RedirectResponse(f"/ui/login?e={code}", status_code=status.HTTP_303_SEE_OTHER)
+    clean = "".join(char for char in (email or "") if char.isprintable()).strip()[:254]
+    if clean:
+        response.set_cookie(
+            LOGIN_EMAIL_COOKIE,
+            clean,
+            httponly=True,
+            samesite="lax",
+            secure=settings.public_base_url.lower().startswith("https"),
+            max_age=120,
+            path="/ui/login",
+        )
+    return response
+
+
 @app.get("/ui/login", response_class=HTMLResponse)
 async def ui_login_form(request: Request):
     if is_authenticated(request):
         return RedirectResponse("/ui", status_code=status.HTTP_303_SEE_OTHER)
-    return page("login.html", request)
+    code = (request.query_params.get("e") or "").strip()
+    error = LOGIN_ERRORS.get(code, "")
+    email = ""
+    status_code = 200
+    wait = 0
+    if error:
+        email = (request.cookies.get(LOGIN_EMAIL_COOKIE) or "").strip()[:254]
+        # Сколько ждать, знает только счётчик: он живёт в памяти и меняется
+        # между запросами. Поэтому текст блокировки собирается здесь, а не
+        # передаётся в адресе.
+        wait = login_guard.check(email, client_ip(request))
+        if wait:
+            base = LOGIN_ERRORS["wait"] if code not in ("blocked", "wait") else LOGIN_ERRORS[code]
+            error = _blocked_message(wait, base)
+            status_code = status.HTTP_429_TOO_MANY_REQUESTS
+        elif code == "bad":
+            left = login_guard.left(email, client_ip(request))
+            if 0 < left <= 2:
+                error += (
+                    f". Осталось {left} "
+                    f"{_plural(left, 'попытка', 'попытки', 'попыток')} до временной блокировки"
+                )
+    response = page("login.html", request, code=status_code, error=error, email=email)
+    if wait:
+        response.headers["Retry-After"] = str(wait)
+    if request.cookies.get(LOGIN_EMAIL_COOKIE):
+        # Подставили один раз и забыли: иначе почта висела бы в поле после
+        # любого следующего захода на форму.
+        response.delete_cookie(LOGIN_EMAIL_COOKIE, path="/ui/login")
+    return response
 
 
 def _login_lookup(email: str, password: str) -> tuple[User | None, str | None, str]:
@@ -999,10 +1106,15 @@ def _login_lookup(email: str, password: str) -> tuple[User | None, str | None, s
 
 @app.post("/ui/login")
 async def ui_login(request: Request):
-    if not limiter.allow(f"login:{client_ip(request)}") or not login_limiter.allow(
-        f"login:{client_ip(request)}"
-    ):
-        return page("login.html", request, code=429, error="слишком много попыток, подождите минуту")
+    login_key = f"login:{client_ip(request)}"
+    # Проверяем, но не записываем: квоту тратят только неудачные попытки.
+    # Иначе пятнадцать сотрудников за одним адресом (NAT) в девять утра
+    # получали «слишком много попыток» при верных паролях.
+    if not limiter.check(login_key) or not login_limiter.check(login_key):
+        response = page("login.html", request, code=429, error="слишком много попыток, подождите минуту")
+        # Браузеру и прокси полезно знать, когда повторять; раньше заголовка не было.
+        response.headers["Retry-After"] = "60"
+        return response
     if not same_origin(request, settings.public_base_url, allow_opaque=True):
         log.warning(
             "вход с чужого Origin: %r (Sec-Fetch-Site: %r)",
@@ -1014,12 +1126,19 @@ async def ui_login(request: Request):
     email = str(form.get("email", "")).strip()
     password = str(form.get("password", ""))
 
+    # Серия неудач: пока идёт блокировка, пароль даже не проверяем — иначе
+    # смысла в блокировке нет, а CPU всё равно тратится на PBKDF2.
+    wait = login_guard.check(email, client_ip(request))
+    if wait:
+        log.warning(
+            "вход заблокирован: %s (%s), ещё %s с",
+            client_ip(request), email or "без логина", wait,
+        )
+        return login_error_redirect("wait", email)
+
     user, tenant_id, problem = await run_in_threadpool(_login_lookup, email, password)
     if problem == "paused":
-        return page(
-            "login.html", request, code=403,
-            error="доступ клиента приостановлен — обратитесь к поставщику",
-        )
+        return login_error_redirect("paused", email)
     if user is not None:
         # Сессия помнит, чьей базы этот человек: вход одного поставщика не должен
         # открывать админку другого даже при подменённой куке клиента.
@@ -1029,17 +1148,27 @@ async def ui_login(request: Request):
         )
     elif not email and constant_time_equal(password, settings.ui_password):
         if not settings.shared_login_allowed:
-            return page(
-                "login.html", request, code=403,
-                error="нужен логин: введите почту пользователя (например admin@local) "
-                      "и пароль. Вход одним паролем отключён",
-            )
+            return login_error_redirect("login", email)
         # вход администратора общим паролем (обратная совместимость)
         token = make_session(settings.session_secret, settings.session_ttl_seconds)
         home = "default"
     else:
         log.warning("неудачный вход с %s (%s)", client_ip(request), email or "без логина")
-        return page("login.html", request, code=401, error="неверный логин или пароль")
+        # Только неудачная попытка тратит квоту: успешные входы в офисе за одним
+        # IP не должны упираться в лимит.
+        limiter.hit(login_key)
+        login_limiter.hit(login_key)
+        seconds = login_guard.note_failure(email, client_ip(request))
+        if seconds:
+            log.warning(
+                "вход заблокирован на %s с: %s (%s)",
+                seconds, client_ip(request), email or "без логина",
+            )
+            return login_error_redirect("blocked", email)
+        return login_error_redirect("bad", email)
+
+    # Удачный вход снимает серию: человек вспомнил пароль, счётчик не копится.
+    login_guard.note_success(email, client_ip(request))
 
     response = RedirectResponse("/ui", status_code=status.HTTP_303_SEE_OTHER)
     if home != "default":

@@ -80,8 +80,12 @@ class ApiTest(unittest.TestCase):
         self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
 
     def test_wrong_password_rejected(self) -> None:
+        # Неудачный вход — редирект на форму с ошибкой, а не 401: иначе браузер
+        # предлагает «Обновить пароль» и затирает сохранённый верный (B-065).
         response = self.client.post("/ui/login", data={"password": "nope"})
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("/ui/login?e=", response.headers["location"])
+        self.assertNotIn("kpbot_session", response.cookies)
 
     def test_login_then_upload_without_csrf_is_forbidden(self) -> None:
         login = self.client.post("/ui/login", data={"password": "test-pass"})

@@ -37,7 +37,7 @@ class RateLimitTest(unittest.TestCase):
             client.post("/ui/login", data={"email": "nobody@example.ru", "password": "bad"}).status_code
             for _ in range(3)
         ]
-        self.assertEqual(codes[:2], [401, 401], codes)
+        self.assertEqual(codes[:2], [303, 303], codes)
         self.assertEqual(codes[2], 429, codes)
 
     def test_api_is_limited_per_tenant(self) -> None:
