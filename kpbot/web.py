@@ -1081,7 +1081,21 @@ async def ui_login_form(request: Request):
     )
     if wait:
         response.headers["Retry-After"] = str(wait)
-    if request.cookies.get(LOGIN_EMAIL_COOKIE):
+    if email and wait:
+        # Пока идёт блокировка, почту держим: по ней счётчик находит аккаунт и
+        # страница после F5 показывает тот же отсчёт. Раньше кука стиралась
+        # сразу, и после обновления таймер исчезал — оставался только текст без
+        # числа (B-068).
+        response.set_cookie(
+            LOGIN_EMAIL_COOKIE,
+            email,
+            httponly=True,
+            samesite="lax",
+            secure=settings.public_base_url.lower().startswith("https"),
+            max_age=wait,
+            path="/ui/login",
+        )
+    elif request.cookies.get(LOGIN_EMAIL_COOKIE):
         # Подставили один раз и забыли: иначе почта висела бы в поле после
         # любого следующего захода на форму.
         response.delete_cookie(LOGIN_EMAIL_COOKIE, path="/ui/login")

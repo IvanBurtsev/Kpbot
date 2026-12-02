@@ -208,6 +208,20 @@ class LoginPageTest(unittest.TestCase):
         self.assertEqual(int(match.group(1)), 60)
         self.assertIn("60 секунд", page.text)
 
+    def test_blocked_page_keeps_countdown_after_refresh(self) -> None:
+        """F5 в блокировке не должен терять отсчёт (B-068)."""
+        client = self.client()
+        for _ in range(4):
+            self.failed_login(client, self.email)
+        fifth = client.post("/ui/login", data={"email": self.email, "password": "нет"})
+        location = fifth.headers["location"]
+        first = re.search(r'data-countdown="(\d+)"', client.get(location).text)
+        self.assertIsNotNone(first, "нет отсчёта на странице блокировки")
+        again = client.get(location)
+        second = re.search(r'data-countdown="(\d+)"', again.text)
+        self.assertIsNotNone(second, "после обновления отсчёт пропал")
+        self.assertLessEqual(int(second.group(1)), int(first.group(1)))
+
     def test_block_ignores_the_correct_password(self) -> None:
         """Пока идёт блокировка, верный пароль тоже не пускает — иначе она бессмысленна."""
         client = self.client()
