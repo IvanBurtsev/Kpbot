@@ -163,6 +163,24 @@
   .foot a:hover{border-color:var(--gold)}
   .foot-links{display:flex; gap:10px; flex-wrap:wrap; align-items:center}
 
+  /* cookie-баннер: аналитика включается только после «Принять» */
+  .cookie-banner{
+    position:fixed; left:16px; right:16px; bottom:16px; z-index:60;
+    display:flex; align-items:center; justify-content:space-between; gap:18px;
+    max-width:920px; margin:0 auto; padding:14px 18px;
+    background:rgba(17,29,51,.98); border:1px solid var(--line); border-radius:14px;
+    box-shadow:0 18px 50px rgba(0,0,0,.45); backdrop-filter:blur(8px);
+  }
+  .cookie-banner[hidden]{display:none}
+  .cookie-banner p{margin:0; color:#c7d3e4; font-size:14px}
+  .cookie-banner a{color:var(--gold)}
+  .cookie-actions{display:flex; gap:8px; flex-wrap:wrap; flex:none}
+  @media (max-width:640px){
+    .cookie-banner{left:12px; right:12px; bottom:12px; flex-direction:column; align-items:flex-start; padding:14px}
+    .cookie-actions{width:100%}
+    .cookie-actions .btn{flex:1; min-height:44px}
+  }
+
   @media (max-width:960px){
     .hero{grid-template-columns:1fr; gap:36px; padding:56px 0}
     .grid-3,.steps,.facts,.timeline{grid-template-columns:1fr 1fr}
@@ -420,6 +438,15 @@
     <span class="foot-links"><a href="https://debtcrm.duckdns.org:8443/ui/login">Вход для поставщика</a><span>·</span><a href="https://debtcrm.duckdns.org:8443/cabinet/login">Кабинет покупателя</a></span>
   </div>
 </footer>
+
+<div class="cookie-banner" id="cookie-banner" role="dialog" aria-label="Cookie" hidden>
+  <p>Мы используем cookie для аналитики. <a href="cookies.html">Как это работает</a>.</p>
+  <div class="cookie-actions">
+    <button type="button" class="btn btn-gold btn-sm" id="cookie-accept">Принять</button>
+    <button type="button" class="btn btn-ghost btn-sm" id="cookie-decline">Только необходимое</button>
+  </div>
+</div>
+<script src="consent.js?v=1" defer></script>
 
 </body>
 </html>
