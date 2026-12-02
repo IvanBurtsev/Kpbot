@@ -1,4 +1,4 @@
-﻿"""Сборка «живого» цикла для лендинга: реальные экраны kpbot + подписи.
+"""Сборка «живого» цикла для лендинга: реальные экраны kpbot + подписи.
 
 Без ffmpeg: кадры рисуются Pillow и собираются в анимированный WebP.
 Запуск: python landing/build_loop.py
@@ -102,7 +102,7 @@ def main() -> None:
         append_images=blended[1:],
         duration=int(1000 / FPS),
         loop=0,
-        quality=72,
+        quality=62,
         method=4,
     )
     print("frames:", len(blended))

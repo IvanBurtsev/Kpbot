@@ -65,6 +65,8 @@
   .hero .lead{margin-top:22px}
   .hero-actions{display:flex; flex-wrap:wrap; gap:12px; margin-top:30px}
   .hero-note{margin-top:18px; color:var(--muted); font-size:14px}
+  .tg-link{color:var(--gold); text-decoration:none; border-bottom:1px solid rgba(242,193,78,.35); white-space:nowrap}
+  .tg-link:hover{border-color:var(--gold)}
   .shot{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; box-shadow:0 30px 80px rgba(0,0,0,.45)}
   .shot-bar{display:flex; align-items:center; gap:6px; padding:11px 14px; background:#0e1930; border-bottom:1px solid var(--line)}
   .shot-bar span{width:10px; height:10px; border-radius:50%; background:#2a3a58}
@@ -142,6 +144,9 @@
   .cta h2{max-width:20ch; margin:0 auto}
   .cta p{color:#b9c6da; margin:18px auto 0; max-width:52ch}
   .cta-actions{display:flex; flex-wrap:wrap; gap:12px; justify-content:center; margin-top:30px}
+  .demo-points{display:flex; flex-wrap:wrap; gap:8px 20px; justify-content:center; margin:20px 0 0; padding:0; list-style:none; color:#c7d3e4; font-size:14px}
+  .demo-points li{position:relative; padding-left:20px}
+  .demo-points li::before{content:"✓"; position:absolute; left:0; color:var(--ok); font-weight:700}
   .contacts{display:flex; flex-wrap:wrap; gap:22px; justify-content:center; margin-top:24px; color:var(--muted); font-size:14px}
   .contacts a{color:var(--text); text-decoration:none; border-bottom:1px solid #2a3a58}
   .contacts a:hover{border-color:var(--gold)}
@@ -209,7 +214,9 @@
           <a class="btn btn-gold" href="mailto:krzkrz@rambler.ru?subject=kpbot%3A%20%D0%BF%D1%80%D0%BE%D0%B2%D0%B5%D1%80%D0%BA%D0%B0%20%D0%BD%D0%B0%20%D0%BC%D0%BE%D1%91%D0%BC%20%D0%BF%D0%B8%D1%81%D1%8C%D0%BC%D0%B5&body=%D0%97%D0%B4%D1%80%D0%B0%D0%B2%D1%81%D1%82%D0%B2%D1%83%D0%B9%D1%82%D0%B5%21%20%D0%A5%D0%BE%D1%87%D1%83%20%D0%BF%D1%80%D0%BE%D0%B2%D0%B5%D1%80%D0%B8%D1%82%D1%8C%20kpbot%20%D0%BD%D0%B0%20%D1%81%D0%B2%D0%BE%D1%91%D0%BC%20%D0%BF%D0%B8%D1%81%D1%8C%D0%BC%D0%B5%20%D1%81%20%D0%B7%D0%B0%D1%8F%D0%B2%D0%BA%D0%BE%D0%B9.%20%D0%A3%D0%B4%D0%BE%D0%B1%D0%BD%D0%BE%D0%B5%20%D0%B2%D1%80%D0%B5%D0%BC%D1%8F%3A%20">Проверить на своём письме</a>
           <a class="btn btn-ghost" href="#video">Смотреть обзор 1:19</a>
         </div>
-        <p class="hero-note">Без регистрации и форм: письмо или сообщение — договоримся о времени.</p>
+        <p class="hero-note">Без регистрации и форм: письмо или сообщение — договоримся о времени.
+          <a class="tg-link" href="https://t.me/IvaVick" target="_blank" rel="noopener">Написать в Telegram →</a>
+        </p>
       </div>
       <div class="shot tall">
         <div class="shot-bar"><span></span><span></span><span></span><em>kpbot · демо, 7 секунд</em></div>
@@ -384,8 +391,14 @@
     <div class="cta" id="contact">
       <h2>Покажем на вашей заявке за 15 минут</h2>
       <p>Пришлите одно письмо с заявкой — покажем, как оно превращается в КП и счёт. Без презентации на час и без обязательств.</p>
+      <ul class="demo-points">
+        <li>Разберём ваше письмо и покажем строки</li>
+        <li>Соберём КП и счёт с НДС</li>
+        <li>Скажем, подходит ли ваша 1С</li>
+      </ul>
       <div class="cta-actions">
         <a class="btn btn-gold" href="mailto:krzkrz@rambler.ru?subject=kpbot%3A%20%D0%BF%D1%80%D0%BE%D0%B2%D0%B5%D1%80%D0%BA%D0%B0%20%D0%BD%D0%B0%20%D0%BC%D0%BE%D1%91%D0%BC%20%D0%BF%D0%B8%D1%81%D1%8C%D0%BC%D0%B5&body=%D0%97%D0%B4%D1%80%D0%B0%D0%B2%D1%81%D1%82%D0%B2%D1%83%D0%B9%D1%82%D0%B5%21%20%D0%A5%D0%BE%D1%87%D1%83%20%D0%BF%D1%80%D0%BE%D0%B2%D0%B5%D1%80%D0%B8%D1%82%D1%8C%20kpbot%20%D0%BD%D0%B0%20%D1%81%D0%B2%D0%BE%D1%91%D0%BC%20%D0%BF%D0%B8%D1%81%D1%8C%D0%BC%D0%B5%20%D1%81%20%D0%B7%D0%B0%D1%8F%D0%B2%D0%BA%D0%BE%D0%B9.%20%D0%A3%D0%B4%D0%BE%D0%B1%D0%BD%D0%BE%D0%B5%20%D0%B2%D1%80%D0%B5%D0%BC%D1%8F%3A%20">Прислать письмо с заявкой</a>
+        <a class="btn btn-ghost" href="https://t.me/IvaVick" target="_blank" rel="noopener">Написать в Telegram</a>
       </div>
       <div class="contacts">
         <a href="tel:+79888686617">+7 988 868-66-17</a>
