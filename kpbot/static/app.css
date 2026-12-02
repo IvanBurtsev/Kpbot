@@ -631,6 +631,114 @@ tr.needs-attention td {
   background: var(--warn-soft);
 }
 
+/* Разобранные строки — карточками, а не таблицей из девяти колонок:
+   в правой колонке рабочего места таблица сжималась до вертикальных
+   обрывков («Угол ок 50х5 0»), и разбор было невозможно читать. */
+.lines-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.line-card {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+
+.line-card.needs-attention {
+  background: var(--warn-soft);
+  border-color: #f0d7a4;
+}
+
+.line-head {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+}
+
+.line-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: #eef2f7;
+  color: #475569;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.line-raw {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.line-head .badge {
+  justify-self: end;
+}
+
+.line-note {
+  color: var(--warn);
+  font-size: 13px;
+  margin: 6px 0 0 34px;
+}
+
+.line-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 8px 0 0 34px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.line-meta .muted {
+  color: var(--muted);
+}
+
+.line-card .line-edit {
+  margin: 10px 0 0 34px;
+}
+
+.line-card .line-edit input[name="sku"] {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+.line-card .line-edit input[name="qty"] {
+  width: 84px;
+}
+
+@media (max-width: 640px) {
+  .line-card {
+    padding: 12px;
+  }
+
+  .line-head {
+    grid-template-columns: 24px minmax(0, 1fr);
+  }
+
+  .line-head .badge {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .line-note,
+  .line-meta,
+  .line-card .line-edit {
+    margin-left: 0;
+  }
+
+  .line-card .line-edit input[name="sku"] {
+    flex-basis: 100%;
+  }
+}
+
 .attention {
   color: var(--warn);
   font-weight: 600;

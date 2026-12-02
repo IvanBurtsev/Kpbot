@@ -31,6 +31,7 @@ class RfqCardTest(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn("Письмо клиента", page.text)
         self.assertIn("Что понял сервис", page.text)
+        self.assertIn('class="line-card', page.text)
         self.assertIn("уголок 50х50", page.text)
         self.assertIn("client@example.ru", page.text)
 

@@ -111,55 +111,54 @@
   {% else %}
   <p class="muted small">Заявка отправлена клиенту: строки и расчёт зафиксированы, правка закрыта.</p>
   {% endif %}
-  <table class="cards-table lines-table">
-    <thead>
-      <tr><th>#</th><th>Как написано в письме</th><th class="num">Кол-во</th><th>Ед.</th>
-          <th>Совпадение</th><th class="num">Score</th><th class="num">Остаток</th><th>Статус</th><th>Действия</th></tr>
-    </thead>
-    <tbody>
-      {% for l in rfq.lines %}
-      <tr{% if l.status != "ok" %} class="needs-attention"{% endif %}>
-        <td data-label="#" class="muted">{{ l.idx }}</td>
-        <td data-label="Позиция">{{ l.raw_text }}{% if l.note %}<br><span class="muted small">{{ l.note }}</span>{% endif %}</td>
-        <td data-label="Кол-во" class="num">{{ (l.qty|qty) if l.qty else "—" }}</td>
-        <td data-label="Ед.">{{ l.unit or "—" }}</td>
-        <td data-label="Совпадение" class="small">{{ l.matched_name or "—" }}</td>
-        <td data-label="Score" class="num">{{ "%.2f"|format(l.score) }}</td>
-        <td data-label="Остаток" class="num">{% set s = stock.get(l.idx) %}{% if s and s.qty is defined %}{% if l.qty and l.qty|float > s.qty|float %}<span class="warn" title="на складе меньше">{{ s.qty }}</span>{% else %}{{ s.qty }}{% endif %}{% else %}—{% endif %}</td>
-        <td data-label="Статус"><span class="badge {{ line_css.get(l.status, '') }}">{{ labels.get(l.status, l.status) }}</span></td>
-        <td data-label="Действия" class="edit">
-          {% if can_edit %}
-          <form method="post" action="/ui/rfq/{{ rfq.id }}/lines/{{ l.idx }}/update" class="line-form">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <input type="text" name="sku" value="{{ l.matched_sku or '' }}" list="sku-list-{{ l.idx }}"
-                   data-sku-search placeholder="артикул или название" size="16" title="позиция прайса">
-            <datalist id="sku-list-{{ l.idx }}">
-              {% for item, score in candidates.get(l.idx, []) %}
-              <option value="{{ item.sku }}">{{ item.name }} ({{ item.unit }})</option>
-              {% endfor %}
-            </datalist>
-            <input type="text" name="qty" value="{{ (l.qty|qty) if l.qty else '' }}" size="5" inputmode="decimal" title="количество">
-            <div class="form-actions">
-              <button type="submit" class="mini">Сохранить</button>
-              {% if l.status == "ambiguous" and l.matched_sku %}
-              <button type="submit" class="mini ok" formaction="/ui/rfq/{{ rfq.id }}/lines/{{ l.idx }}/confirm">
-                Подтвердить
-              </button>
-              {% endif %}
-              <button type="submit" class="mini danger" formaction="/ui/rfq/{{ rfq.id }}/lines/{{ l.idx }}/delete"
-                      data-confirm="Удалить строку из расчёта? КП пересчитается.">
-                Удалить
-              </button>
-            </div>
-          </form>
-          {% else %}
-          <span class="muted small">—</span>
+  <div class="lines-list">
+    {% for l in rfq.lines %}
+    <article class="line-card{% if l.status != 'ok' %} needs-attention{% endif %}">
+      <div class="line-head">
+        <span class="line-num">{{ l.idx }}</span>
+        <span class="line-raw">{{ l.raw_text }}</span>
+        <span class="badge {{ line_css.get(l.status, '') }}">{{ labels.get(l.status, l.status) }}</span>
+      </div>
+      {% if l.note %}<p class="line-note">{{ l.note }}</p>{% endif %}
+      <div class="line-meta">
+        <span><span class="muted">Кол-во:</span> <b>{{ (l.qty|qty) if l.qty else "—" }}</b> {{ l.unit or "" }}</span>
+        <span><span class="muted">Совпадение:</span> {{ l.matched_name or "—" }}</span>
+        <span><span class="muted">Score:</span> {{ "%.2f"|format(l.score) }}</span>
+        <span><span class="muted">Остаток:</span>
+          {% set s = stock.get(l.idx) %}
+          {% if s and s.qty is defined %}
+            {% if l.qty and l.qty|float > s.qty|float %}<span class="warn" title="на складе меньше">{{ s.qty }}</span>{% else %}{{ s.qty }}{% endif %}
+          {% else %}—{% endif %}
+        </span>
+      </div>
+      {% if can_edit %}
+      <form method="post" action="/ui/rfq/{{ rfq.id }}/lines/{{ l.idx }}/update" class="line-form line-edit">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="text" name="sku" value="{{ l.matched_sku or '' }}" list="sku-list-{{ l.idx }}"
+               data-sku-search placeholder="артикул или название" size="22" title="позиция прайса">
+        <datalist id="sku-list-{{ l.idx }}">
+          {% for item, score in candidates.get(l.idx, []) %}
+          <option value="{{ item.sku }}">{{ item.name }} ({{ item.unit }})</option>
+          {% endfor %}
+        </datalist>
+        <input type="text" name="qty" value="{{ (l.qty|qty) if l.qty else '' }}" size="5" inputmode="decimal" title="количество">
+        <div class="form-actions">
+          <button type="submit" class="mini">Сохранить</button>
+          {% if l.status == "ambiguous" and l.matched_sku %}
+          <button type="submit" class="mini ok" formaction="/ui/rfq/{{ rfq.id }}/lines/{{ l.idx }}/confirm">
+            Подтвердить
+          </button>
           {% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+          <button type="submit" class="mini danger" formaction="/ui/rfq/{{ rfq.id }}/lines/{{ l.idx }}/delete"
+                  data-confirm="Удалить строку из расчёта? КП пересчитается.">
+            Удалить
+          </button>
+        </div>
+      </form>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </div>
 
   {% if can_edit %}
   <form method="post" action="/ui/rfq/{{ rfq.id }}/lines/add" class="row add-line">
