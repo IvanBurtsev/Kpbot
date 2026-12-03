@@ -37,6 +37,29 @@ _env = Environment(
 )
 
 
+# Реквизиты-заглушки из конфигурации. Пока владелец не заполнил настоящие,
+# документ помечается «ДЕМО»: клиент не должен получить КП от «Ромашки» с
+# несуществующим ИНН и принять его за настоящий счёт.
+DEMO_INNS = frozenset({"", "7700000000", "0000000000"})
+DEMO_NAMES = frozenset({"", "ооо «ромашка»", 'ооо "ромашка"', "ромашка"})
+DEMO_NOTE = (
+    "ДЕМО: реквизиты поставщика не заполнены — документ демонстрационный, "
+    "реальному клиенту его отправлять нельзя."
+)
+
+
+def demo_company(company: dict | None) -> bool:
+    """Демонстрационные ли реквизиты: ИНН и название — заглушки из настроек.
+
+    Проверяем оба поля: одного «настоящего» ИНН мало, если название осталось
+    «ООО «Ромашка»», и наоборот. Пустой ИНН — тоже демо.
+    """
+    data = company or {}
+    inn = str(data.get("inn") or "").strip()
+    name = str(data.get("name") or "").strip().casefold()
+    return inn in DEMO_INNS or name in DEMO_NAMES
+
+
 def rub(value: object) -> str:
     """1234.5 -> '1 234,50'."""
     try:
@@ -365,6 +388,16 @@ def render_quote_docx(
     normal.font.size = Pt(10)
 
     _doc_logo(doc, company)
+
+    if demo_company(company):
+        # Плашка в самом верху: её видно и в Word, и в PDF, напечатанном из Word.
+        from docx.shared import RGBColor
+
+        stamp = doc.add_paragraph()
+        stamp_run = stamp.add_run(DEMO_NOTE)
+        stamp_run.bold = True
+        stamp_run.font.size = Pt(12)
+        stamp_run.font.color.rgb = RGBColor(0xB0, 0x1B, 0x1B)
 
     title = doc.add_paragraph()
     run = title.add_run(company["name"])

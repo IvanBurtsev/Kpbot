@@ -32,7 +32,14 @@ from .mailparse import ParsedEmail, parse_eml
 from .matching import PriceIndex, match_lines
 from .notify import Notifier
 from .pricelist import default_price_items, load_price_items
-from .render import html_to_pdf, render_quote_docx, render_template, write_html
+from .render import (
+    DEMO_NOTE,
+    demo_company,
+    html_to_pdf,
+    render_quote_docx,
+    render_template,
+    write_html,
+)
 from .store import Store, sha256_bytes
 
 log = logging.getLogger("kpbot.pipeline")
@@ -842,6 +849,7 @@ class Pipeline:
             "lines": lines,
             "valid_days": self.cfg.quote_valid_days,
             "prices_include_vat": quote.prices_include_vat,
+            "demo": demo_company(company),
         }
         result: dict[str, object] = {"html": None, "docx": None, "pdf": None, "pdf_error": ""}
 
@@ -996,10 +1004,15 @@ class Pipeline:
     def _write_outbox(self, rfq_id: str, rfq: dict, body: str) -> Path:
         from .mailparse import build_reply_eml
 
+        subject = build_reply_subject(rfq["subject"])
+        if demo_company(self.company()):
+            # Черновик в очереди — это уже готовое к отправке письмо: плашка
+            # должна стоять в теме; текст письма её уже содержит.
+            subject = f"[ДЕМО] {subject}"
         raw = build_reply_eml(
             sender_to=rfq["sender"],
             sender_from=self.cfg.company_email,
-            subject=build_reply_subject(rfq["subject"]),
+            subject=subject,
             body=body,
             in_reply_to=rfq.get("message_id"),
         )
@@ -1370,6 +1383,10 @@ def build_reply_text_from_store(
         "",
         f"Позиций в расчёте: {lines_count}",
     ]
+    if demo_company(company):
+        # Тот же текст видит человек в черновике и клиент в письме: плашка
+        # не должна появляться только на одном из двух экранов.
+        head[:0] = [DEMO_NOTE, ""]
     if unmatched:
         head.append(f"Не вошли в расчёт (нужно уточнить): {unmatched} — мы свяжемся отдельно.")
     head += _reply_totals(

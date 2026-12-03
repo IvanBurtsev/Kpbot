@@ -14,6 +14,7 @@
   <p>
     <span class="badge s-{{ rfq.status }}">{{ rfq_labels.get(rfq.status, rfq.status) }}</span>
     {% if quote and quote.number %}<span class="badge" title="номер коммерческого предложения">КП № {{ quote.number }}</span>{% endif %}
+    {% if demo %}<span class="badge s-rejected" title="реквизиты поставщика не заполнены">ДЕМО</span>{% endif %}
     <span class="muted small">от {{ rfq.sender }} · {{ rfq.created_at|dt_ru }} · заявка <code>{{ rfq.id[:12] }}</code></span>
   </p>
   {% if timing and timing.duration_seconds is not none %}
@@ -175,6 +176,13 @@
 
 <section class="card">
   <h2>Отправить клиенту</h2>
+  {% if demo %}
+  <div class="attention-box">
+    <p><b>Реквизиты поставщика не заполнены — КП помечено «ДЕМО».</b>
+      Плашка стоит в PDF, DOCX и в теме письма; реальному клиенту такое
+      предложение отправлять нельзя. Заполните «Реквизиты» — плашка исчезнет.</p>
+  </div>
+  {% endif %}
   {% if sends %}
   <h3>История отправок</h3>
   <table class="sends">

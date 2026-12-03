@@ -172,6 +172,26 @@ class LegacyQuoteCardTest(unittest.TestCase):
         self.assertIn(">НДС</th>", page.replace("\n", ""))
         self.assertIn(">20%</td>", page.replace("\n", ""))
 
+    def test_send_is_blocked(self) -> None:
+        """Старый одобренный снимок: кнопки отправки нет, но POST тоже отказ.
+
+        Раньше проверялся только статус: заявку, одобренную до 2026 года,
+        можно было отправить вручную собранным POST-ом, и клиент получал
+        счёт с незаконной ставкой.
+        """
+        self.store.set_status(self.rfq_id, "approved", force=True)
+        response = self.client.post(
+            f"/ui/rfq/{self.rfq_id}/send",
+            data={
+                "csrf_token": self._csrf(),
+                "to": "client@example.ru",
+                "body": "КП во вложении",
+            },
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("не применяется", unquote(response.headers.get("location", "")))
+        self.assertEqual(self.store.get_rfq(self.rfq_id)["status"], "approved")
+
     def test_sent_request_can_be_reopened_with_force(self) -> None:
         self.store.set_status(self.rfq_id, "sent", force=True)
         response = self.client.post(

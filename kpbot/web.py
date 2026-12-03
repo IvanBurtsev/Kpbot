@@ -60,7 +60,7 @@ from .pipeline import (
     tenant_out_dir,
 )
 from .pricelist import load_price_items_report, load_stock_items, merge_prices
-from .render import render_template, rub
+from .render import DEMO_NOTE, demo_company, render_template, rub
 from .report import build_pilot_report
 from .security import (
     CSRF_FIELD,
@@ -3285,9 +3285,13 @@ def ui_rfq(request: Request, rfq_id: str, flash: str = ""):
             error="заявка закреплена за другим менеджером",
         )
     quote = store.get_quote(rfq_id)
+    company = pipeline.company()
+    # Реквизиты-заглушки: документы и письмо уходят с плашкой «ДЕМО», а на
+    # карточке видно, почему реальному клиенту такое КП отправлять нельзя.
+    demo = demo_company(company)
     reply_text = (
         build_reply_text_from_store(
-            rfq, quote, rfq_id, pipeline.company(), valid_days=settings.quote_valid_days
+            rfq, quote, rfq_id, company, valid_days=settings.quote_valid_days
         )
         if quote
         else ""
@@ -3339,6 +3343,7 @@ def ui_rfq(request: Request, rfq_id: str, flash: str = ""):
         quote=quote,
         totals=totals,
         stale_vat=stale_vat,
+        demo=demo,
         to_addr=to_addr,
         can_edit=can_edit,
         can_approve=can_approve,
@@ -3796,13 +3801,31 @@ async def ui_rfq_send(request: Request, rfq_id: str):
     quote = store.get_quote(rfq_id)
     if quote is None:
         return back_to(rfq_id, "КП ещё не рассчитано")
+    # Старый снимок с 20%/18%: UI кнопку отправки не рисует, но POST можно
+    # собрать руками — документ по незаконной ставке не должен уйти клиенту.
+    stale = legacy_vat_rates(quote)
+    if stale:
+        rates = ", ".join(f"{rate * 100:.0f}%" for rate in stale)
+        return back_to(
+            rfq_id,
+            f"расчёт сделан по ставке {rates}: с 01.01.2026 она не применяется — "
+            "пересчитайте заявку перед отправкой",
+        )
 
     # Письмо хранится в очереди и уходит как есть: много мегабайт текста в
     # письме — это не заявка, а ошибка вставки. Ограничение то же, что на
     # разбор входящего письма.
+    company = pipeline.company()
     body = str(form.get("body", "")).strip()[: settings.max_email_text_chars] or build_reply_text_from_store(
-        rfq, quote, rfq_id, pipeline.company(), valid_days=settings.quote_valid_days
+        rfq, quote, rfq_id, company, valid_days=settings.quote_valid_days
     )
+    subject = reply_subject(str(rfq.get("subject", "")))
+    if demo_company(company):
+        # Плашка «ДЕМО» в теме и первом абзаце: получатель видит её до вложений.
+        # Текст мог быть отредактирован в форме — плашку возвращаем, если её убрали.
+        subject = f"[ДЕМО] {subject}"
+        if DEMO_NOTE not in body:
+            body = f"{DEMO_NOTE}\n\n{body}"
     attachments = load_attachments(pipeline.out_dir(), rfq_id, short=rfq_id[:8])
     if not attachments:
         # Старые заказы ЛК создавались без документов (или файлы потеряны при
@@ -3821,7 +3844,7 @@ async def ui_rfq_send(request: Request, rfq_id: str):
         message = build_kp_message(
             sender=to,
             from_addr=mailer.from_addr or settings.smtp_user or "no-reply@localhost",
-            subject=reply_subject(str(rfq.get("subject", ""))),
+            subject=subject,
             body=body,
             attachments=attachments,
             reply_to=settings.smtp_user or "",
