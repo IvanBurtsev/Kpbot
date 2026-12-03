@@ -1,4 +1,4 @@
-# Эксплуатация kpbot
+﻿# Эксплуатация kpbot
 
 Установка, запуск, systemd, HTTPS, бэкапы, восстановление, тесты и приёмка —
 всё, что нужно, чтобы поднять сервис и держать его живым.
@@ -619,3 +619,22 @@ python -m unittest discover -s tests -p "test_api.py"
   диска, перезагружать nginx не нужно.
 - Приложение не затрагивается: `/` и `/healthz` идут в uvicorn,
   `/promo/` — в nginx.
+
+## Лимит размера запроса (nginx)
+
+Файлы в интерфейс принимаются до 2 МБ — предел живёт в приложении
+(`KPBOT_MAX_UPLOAD_BYTES`, по умолчанию 2 МБ). В server-блоке 8443 стоит
+`client_max_body_size 2200k`: запас нужен на границы multipart, иначе файл
+ровно 2 МБ отбивался бы nginx с 413 раньше, чем приложение объяснит причину.
+
+- Конфиг на сервере: `/etc/nginx/sites-available/kpbot` (симлинк из
+  `sites-enabled/`); применить — `nginx -t && systemctl reload nginx`.
+- Ответ на слишком большое тело — своя страница: `error_page 413 = @too_big`,
+  русский текст и ссылка «← К заявкам» вместо английского
+  «413 Request Entity Too Large»; `charset utf-8`, чтобы текст не превращался
+  в мусор в браузере.
+- Откат: предыдущая версия конфига лежит рядом, `/root/kpbot-nginx-<дата>.conf.bak`;
+  `cp -a` обратно, затем `nginx -t && systemctl reload nginx`.
+- Проверка: 2 МБ доходит до приложения (303 на вход), 3 МБ — 413 со своей
+  страницей. С сервера: `curl -sk --resolve debtcrm.duckdns.org:8443:127.0.0.1
+  -F file=@big2.bin https://debtcrm.duckdns.org:8443/ui/upload`.
