@@ -24,6 +24,7 @@ os.environ.setdefault("KPBOT_ENV", "dev")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from kpbot.web import (  # noqa: E402
+    SESSION_COOKIE,
     app,
     limiter,
     login_guard,
@@ -246,6 +247,41 @@ class LoginPageTest(unittest.TestCase):
         for _ in range(4):
             page = self.failed_login(client, self.email)
         self.assertNotIn("заблокирован", page.text)
+
+
+class SessionExpiredTest(unittest.TestCase):
+    """Просроченная сессия объясняется, а не молча выкидывает (B-074).
+
+    Владелец загрузил файл из вкладки, где сессия уже кончилась: браузер
+    показал форму входа без единого слова, и было непонятно, что с файлом.
+    """
+
+    def setUp(self) -> None:
+        self.client = TestClient(app, follow_redirects=False)
+
+    def test_page_with_expired_cookie_explains_itself(self) -> None:
+        self.client.cookies.set(SESSION_COOKIE, "expired-token")
+        response = self.client.get("/ui")
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/ui/login?e=expired")
+        page = self.client.get(response.headers["location"])
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("сессия истекла", page.text)
+
+    def test_upload_with_expired_cookie_says_upload_is_lost(self) -> None:
+        self.client.cookies.set(SESSION_COOKIE, "expired-token")
+        response = self.client.post("/ui/upload", data={})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/ui/login?e=expired")
+        page = self.client.get(response.headers["location"])
+        self.assertIn("повторите", page.text)
+
+    def test_without_cookie_login_is_plain(self) -> None:
+        response = self.client.get("/ui")
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/ui/login")
+        page = self.client.get("/ui/login")
+        self.assertNotIn("сессия истекла", page.text)
 
 
 if __name__ == "__main__":

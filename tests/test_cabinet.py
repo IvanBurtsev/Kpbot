@@ -75,6 +75,25 @@ class LoginTest(CabinetBase):
         self.assertEqual(response.status_code, 403)
         self.assertIn("приостановлен", response.text)
 
+    def test_expired_session_is_explained(self) -> None:
+        """Сессия кончилась — на форме входа объяснение, а не молчание (B-074)."""
+        fresh = TestClient(app, follow_redirects=False)
+        fresh.cookies.set(CLIENT_COOKIE, "expired-token")
+        response = fresh.get("/cabinet")
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/cabinet/login?e=expired")
+        page = fresh.get(response.headers["location"])
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("сессия истекла", page.text)
+
+    def test_login_without_cookie_has_no_message(self) -> None:
+        fresh = TestClient(app, follow_redirects=False)
+        response = fresh.get("/cabinet")
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/cabinet/login")
+        page = fresh.get("/cabinet/login")
+        self.assertNotIn("сессия истекла", page.text)
+
     def test_manager_has_no_finance(self) -> None:
         manager, company, user, password = make_company(admin=False)
         fresh = TestClient(app, follow_redirects=False)

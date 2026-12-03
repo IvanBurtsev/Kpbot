@@ -142,7 +142,13 @@ def _company(request: Request, user: dict) -> dict | None:
 
 
 def _login_redirect(request: Request) -> RedirectResponse:
-    return RedirectResponse("/cabinet/login", status_code=status.HTTP_303_SEE_OTHER)
+    """На вход кабинета. Если кука была, а сессия кончилась — говорим об этом.
+
+    Как и в админке (B-074): молчаливый переход на форму входа выглядел как
+    «меня выкинуло» посреди работы.
+    """
+    code = "?e=expired" if request.cookies.get(CLIENT_COOKIE) else ""
+    return RedirectResponse(f"/cabinet/login{code}", status_code=status.HTTP_303_SEE_OTHER)
 
 
 def _csrf(request: Request) -> str:
@@ -290,11 +296,19 @@ def _find_cabinet_user(email: str, code: str = "") -> tuple[Path, str, dict | No
 
 
 @router.get("/login", response_class=HTMLResponse)
-def login_form(request: Request, flash: str = "", t: str = ""):
+def login_form(request: Request, flash: str = "", t: str = "", e: str = ""):
     if _user(request) is not None:
         return RedirectResponse("/cabinet", status_code=status.HTTP_303_SEE_OTHER)
     tenant = _resolve_tenant(t) if t else None
     paused = _paused_tenant(t) if (t and tenant is None) else None
+    if paused:
+        error = "доступ клиента приостановлен, обратитесь к поставщику"
+    elif t and tenant is None:
+        error = "кабинет не найден"
+    elif e == "expired":
+        error = "сессия истекла — войдите заново."
+    else:
+        error = ""
     return _page(
         request,
         "cabinet/login.html",
@@ -304,11 +318,7 @@ def login_form(request: Request, flash: str = "", t: str = ""):
         company=None,
         tenant_code=tenant["id"] if tenant else "",
         tenant_name=(tenant or paused)["name"] if (tenant or paused) else "",
-        error=(
-            "доступ клиента приостановлен, обратитесь к поставщику"
-            if paused
-            else ("" if (not t or tenant) else "кабинет не найден")
-        ),
+        error=error,
     )
 
 
