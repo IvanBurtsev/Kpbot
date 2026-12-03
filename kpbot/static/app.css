@@ -196,6 +196,16 @@ code, pre, .letter {
 
 .ok { color: var(--ok); font-weight: 600; }
 
+/* Плашка «пришло ещё N»: та же геометрия, что у .ok/.error, но с кнопкой.
+   hidden прячет её через display:none — иначе flex перебил бы атрибут. */
+.notice {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 12px; margin: 0 0 12px; padding: 10px 14px; border-radius: 10px;
+  background: var(--accent-soft); border: 1px solid #bfdbfe; color: #1e3a8a;
+}
+.notice[hidden] { display: none; }
+.notice button { flex: 0 0 auto; }
+
 .inline { display: inline; }
 
 /* ========== ТИПОГРАФИКА ========== */

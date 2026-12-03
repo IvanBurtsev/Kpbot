@@ -63,12 +63,27 @@
       <option value="{{ key }}" {% if status_filter == key %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
+    <select name="assignee" aria-label="исполнитель" title="Чьи заявки показывать">
+      <option value="">все исполнители</option>
+      <option value="me" {% if assignee_filter == 'me' %}selected{% endif %}>мои</option>
+      <option value="free" {% if assignee_filter == 'free' %}selected{% endif %}>свободные</option>
+      {% for u in users %}
+      <option value="{{ u.id }}" {% if assignee_filter == u.id %}selected{% endif %}>{{ u.name or u.email }}</option>
+      {% endfor %}
+    </select>
     <button class="mini" type="submit">Найти</button>
-    {% if q or status_filter %}<a class="button" href="/ui">Сбросить</a>{% endif %}
+    {% if q or status_filter or assignee_filter %}<a class="button" href="/ui">Сбросить</a>{% endif %}
   </form>
 </section>
 
 <section class="card">
+  {# Плашка «пришло ещё N»: страница не обновляется сама — фильтры и прокрутка
+     не должны пропадать из-под человека. Счётчик опрашивает лёгкий JSON и
+     показывает кнопку; перезагрузка — только по клику (B-075). #}
+  <p class="notice" data-fresh-url="/ui/inbox/count?{{ {'q': q or '', 'status': status_filter or '', 'assignee': assignee_filter or '', 'after': cursor_after, 'after_id': cursor_id}|urlencode }}" hidden aria-live="polite">
+    <span>Пришло новых: <b data-fresh-count>0</b> <span data-fresh-word>заявок</span></span>
+    <button type="button" class="mini" data-fresh-reload>Показать</button>
+  </p>
   {% if rfqs %}
   <table class="cards-table inbox-table">
     <thead>
@@ -117,11 +132,11 @@
   {% if page_number > 1 or has_next %}
   <p class="pager small">
     {% if page_number > 1 %}
-    <a href="/ui?{{ {'q': q, 'status': status_filter, 'page': page_number - 1}|urlencode }}">← новее</a>
+    <a href="/ui?{{ {'q': q, 'status': status_filter, 'assignee': assignee_filter, 'page': page_number - 1}|urlencode }}">← новее</a>
     {% endif %}
     <span class="muted">страница {{ page_number }}</span>
     {% if has_next %}
-    <a href="/ui?{{ {'q': q, 'status': status_filter, 'page': page_number + 1}|urlencode }}">старее →</a>
+    <a href="/ui?{{ {'q': q, 'status': status_filter, 'assignee': assignee_filter, 'page': page_number + 1}|urlencode }}">старее →</a>
     {% endif %}
   </p>
   {% endif %}
@@ -129,7 +144,7 @@
   {% if page_number > 1 %}
   {# За страницей может не быть строк: это не «пустая база», а конец списка. #}
   <p class="empty">На странице {{ page_number }} заявок нет.
-    <a href="/ui?{{ {'q': q, 'status': status_filter, 'page': 1}|urlencode }}">← на первую</a></p>
+    <a href="/ui?{{ {'q': q, 'status': status_filter, 'assignee': assignee_filter, 'page': 1}|urlencode }}">← на первую</a></p>
   {% elif q or status_filter %}
   <p class="empty">По фильтру ничего не найдено. <a href="/ui">Сбросить</a>.</p>
   {% else %}

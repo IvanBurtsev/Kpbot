@@ -165,6 +165,53 @@
   update();
 })();
 
+// Счётчик «пришло ещё N» для открытой вкладки «Заявки»: страница не
+// перезагружается сама, чтобы не потерять фильтры и прокрутку, но менеджер
+// должен видеть, что пришли новые письма (B-075). Тянем только число.
+(function () {
+  var box = document.querySelector("[data-fresh-url]");
+  if (!box) return;
+  var url = box.getAttribute("data-fresh-url");
+  var count = box.querySelector("[data-fresh-count]");
+  var word = box.querySelector("[data-fresh-word]");
+  var reload = box.querySelector("[data-fresh-reload]");
+  var POLL_MS = 30000;
+
+  function plural(number) {
+    var n10 = number % 10;
+    var n100 = number % 100;
+    if (n10 === 1 && n100 !== 11) return "заявка";
+    if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return "заявки";
+    return "заявок";
+  }
+
+  function show(number) {
+    if (count) count.textContent = String(number);
+    if (word) word.textContent = plural(number);
+    box.hidden = number <= 0;
+  }
+
+  function check() {
+    // Фоновая вкладка не опрашивает сервер: зачем трафик, если никто не смотрит.
+    if (document.hidden) return;
+    fetch(url, { headers: { Accept: "application/json" }, credentials: "same-origin" })
+      .then(function (response) { return response.ok ? response.json() : null; })
+      .then(function (data) {
+        if (data && typeof data.new === "number") show(data.new);
+      })
+      .catch(function () {
+        // Сеть пропала или сессия кончилась — следующий опрос повторит.
+      });
+  }
+
+  if (reload) reload.addEventListener("click", function () { window.location.reload(); });
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) check();
+  });
+  window.setInterval(check, POLL_MS);
+  check();
+})();
+
 // Поиск позиции прайса в карточке заявки. Сервер отдаёт только топ-20
 // совпадений, поэтому страница не зависит от размера прайса: раньше в каждой
 // строке лежал <select> со всеми 10 000 позициями (десятки мегабайт HTML).

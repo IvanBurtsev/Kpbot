@@ -603,26 +603,29 @@ class Store:
                     "статус заявки уже изменился другим действием — обновите страницу"
                 )
 
-    def list_rfqs(
+    def _rfq_where(
         self,
-        limit: int = 100,
         *,
-        assignee: str | None = None,
-        include_unassigned: bool = True,
-        query: str | None = None,
-        status: str | None = None,
-        offset: int = 0,
-    ) -> list[dict]:
-        """Очередь заявок: фильтры, поиск и пагинация.
+        assignee: str | None,
+        include_unassigned: bool,
+        only_unassigned: bool,
+        query: str | None,
+        status: str | None,
+        after: tuple[str, str] | None = None,
+    ) -> tuple[str, list[object]]:
+        """WHERE очереди заявок — общий для списка и для счётчика «пришло ещё N».
 
-        assignee=None — без фильтра (админ). Иначе только свои и свободные.
-        status="issues" — только заявки, где есть строки для человека.
+        assignee=None — без фильтра (админ). Иначе свои и/или свободные.
+        only_unassigned=True — только свободные (фильтр «свободные»).
+        after=(created_at, id) — строго новее курсора: id нужен, потому что у
+        двух писем бывает одна секунда (метка времени с микросекундами, но
+        сортировка идёт по строке, и равные значения не должны теряться).
         """
-        limit = max(1, min(int(limit), 500))
-        offset = max(0, int(offset))
         clauses: list[str] = []
         params: list[object] = []
-        if assignee is not None:
+        if only_unassigned:
+            clauses.append("r.assignee IS NULL")
+        elif assignee is not None:
             if include_unassigned:
                 clauses.append("(r.assignee = ? OR r.assignee IS NULL)")
             else:
@@ -642,7 +645,38 @@ class Store:
             like = f"%{escape_like(query.strip()[:100].casefold())}%"
             clauses.append("r.search_text LIKE ? ESCAPE '\\'")
             params.append(like)
+        if after is not None:
+            created_at, cursor_id = after
+            clauses.append("(r.created_at > ? OR (r.created_at = ? AND r.id > ?))")
+            params.extend((created_at, created_at, cursor_id))
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
+        return where, params
+
+    def list_rfqs(
+        self,
+        limit: int = 100,
+        *,
+        assignee: str | None = None,
+        include_unassigned: bool = True,
+        only_unassigned: bool = False,
+        query: str | None = None,
+        status: str | None = None,
+        offset: int = 0,
+    ) -> list[dict]:
+        """Очередь заявок: фильтры, поиск и пагинация.
+
+        assignee=None — без фильтра (админ). Иначе только свои и свободные.
+        status="issues" — только заявки, где есть строки для человека.
+        """
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        where, params = self._rfq_where(
+            assignee=assignee,
+            include_unassigned=include_unassigned,
+            only_unassigned=only_unassigned,
+            query=query,
+            status=status,
+        )
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 f"""
@@ -662,6 +696,33 @@ class Store:
                 (*params, limit, offset),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def count_rfqs(
+        self,
+        *,
+        assignee: str | None = None,
+        include_unassigned: bool = True,
+        only_unassigned: bool = False,
+        query: str | None = None,
+        status: str | None = None,
+        after: tuple[str, str] | None = None,
+    ) -> int:
+        """Сколько заявок в очереди — те же фильтры, что у списка.
+
+        Нужен для счётчика «пришло ещё N»: страница не обновляется сама, а
+        тянуть весь список ради числа незачем (B-075).
+        """
+        where, params = self._rfq_where(
+            assignee=assignee,
+            include_unassigned=include_unassigned,
+            only_unassigned=only_unassigned,
+            query=query,
+            status=status,
+            after=after,
+        )
+        with closing(self._connect()) as conn:
+            row = conn.execute(f"SELECT COUNT(*) AS c FROM rfqs r {where}", params).fetchone()
+        return int(row["c"])
 
     def review_lines(
         self,

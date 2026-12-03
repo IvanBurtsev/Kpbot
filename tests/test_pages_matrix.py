@@ -97,6 +97,10 @@ GET_MATRIX: dict[str, dict[str, int]] = {
                    "client_admin": 303, "client_manager": 303},
     "/ui/review": {"anonymous": 303, "admin": 200, "manager": 200,
                    "client_admin": 303, "client_manager": 303},
+    # Счётчик для открытой вкладки: отдаёт только число, без входа — 401 JSON,
+    # а не страница входа (это запрос из JS, а не переход человека).
+    "/ui/inbox/count": {"anonymous": 401, "admin": 200, "manager": 200,
+                        "client_admin": 401, "client_manager": 401},
     "/ui/prices": {"anonymous": 303, "admin": 200, "manager": 200,
                    "client_admin": 303, "client_manager": 303},
     "/ui/prices/export.xlsx": {"anonymous": 303, "admin": 200, "manager": 200,

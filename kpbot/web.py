@@ -80,7 +80,7 @@ from .security import (
 from .login_guard import LoginGuard
 from .messages import MESSAGE_PARAMS, is_signed, sign_location
 from .users import ROLE_ADMIN, User, check_role, normalize_email
-from .store import REVIEW_STATUSES, Store
+from .store import REVIEW_STATUSES, Store, utcnow
 from .tenancy import get_registry
 from .tenant_ctx import CLIENT_TENANT_COOKIE, client_db, current_supplier_db, supplier_db
 from .validate import check_company_values
@@ -433,6 +433,28 @@ def normalize_status_filter(value: object) -> tuple[str, str]:
     if status == "issues" or status in RFQ_STATUS_VALUES:
         return status, ""
     return "", f"неизвестный фильтр «{status}» — показаны все заявки"
+
+
+def normalize_assignee_filter(
+    value: object, *, user, users: list, is_admin: bool
+) -> tuple[str, str | None, bool, bool, str]:
+    """Фильтр исполнителя из адреса → (подпись, assignee, свободные, только свободные, ошибка).
+
+    «me» — только свои, «free» — только ничьи, id пользователя — его заявки
+    (админ). Менеджеру чужие id не открываются: база остаётся его областью
+    видимости, а фильтр сбрасывается с объяснением — как у неизвестного статуса.
+    """
+    raw = str(value or "").strip()[:64]
+    base_assignee = None if (user is None or is_admin) else user.id
+    if not raw:
+        return "", base_assignee, True, False, ""
+    if raw == "me" and user is not None:
+        return "me", user.id, False, False, ""
+    if raw == "free":
+        return "free", None, True, True, ""
+    if is_admin and any(person.id == raw for person in users):
+        return raw, raw, False, False, ""
+    return "", base_assignee, True, False, "исполнитель не найден — фильтр сброшен"
 
 
 def rfq_scope(request: Request) -> str | None:
@@ -876,37 +898,99 @@ def ui_inbox(request: Request, flash: str = "", error: str = ""):
     # Менеджер видит свои и свободные заявки — и сводка должна считаться по тем
     # же заявкам, иначе «Заявок за 30 дней» на главной не сходится со списком.
     scope = rfq_scope(request)
+    is_admin = is_admin_request(request)
+    users = store.users() if is_admin else []
     query = (request.query_params.get("q") or "").strip()[:100]
     status_filter, status_error = normalize_status_filter(
         request.query_params.get("status")
+    )
+    assignee_filter, assignee_id, include_unassigned, only_unassigned, assignee_error = (
+        normalize_assignee_filter(
+            request.query_params.get("assignee"), user=user, users=users, is_admin=is_admin
+        )
     )
     page_number = safe_int(request.query_params.get("page"), 1, 1, 1000)
     per_page = 50
     # +1 строка, чтобы знать, есть ли следующая страница, не считая COUNT(*)
     rows = store.list_rfqs(
         per_page + 1,
-        assignee=scope,
+        assignee=assignee_id,
+        include_unassigned=include_unassigned,
+        only_unassigned=only_unassigned,
         query=query or None,
         status=status_filter or None,
         offset=(page_number - 1) * per_page,
     )
     has_next = len(rows) > per_page
     rfqs = _with_sender_names(rows[:per_page])
+    # Курсор для счётчика «пришло ещё N»: самое свежее, что человек уже видит.
+    # Пустой список — время отрисовки, чтобы не пропустить первое же письмо.
+    cursor = (rfqs[0]["created_at"], rfqs[0]["id"]) if rfqs else (utcnow(), "")
     return page(
         "inbox.html",
         request,
         active_page="inbox",
         rfqs=rfqs,
-        users=store.users() if (user and user.is_admin) else [],
+        users=users,
         report=store.report(30, assignee=scope),
         flash=flash[:200],
-        error=(error or status_error)[:300],
+        error=(error or status_error or assignee_error)[:300],
         q=query,
         status_filter=status_filter,
+        assignee_filter=assignee_filter,
+        cursor_after=cursor[0],
+        cursor_id=cursor[1],
         page_number=page_number,
         per_page=per_page,
         has_next=has_next,
     )
+
+
+# Метка времени заявки в адресе счётчика: только канонический вид, который
+# отдаёт utcnow() (ISO с часовым поясом). Иначе в SQL ушла бы произвольная строка.
+CREATED_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$")
+
+
+@app.get("/ui/inbox/count")
+def ui_inbox_count(
+    request: Request,
+    q: str = "",
+    status: str = "",
+    assignee: str = "",
+    after: str = "",
+    after_id: str = "",
+):
+    """Сколько заявок пришло после того, что человек уже видит (B-075).
+
+    Отдаёт только число: тянуть весь список ради плашки незачем. Фильтры те же,
+    что у страницы, иначе счётчик обещал бы заявки, которых в списке не будет.
+    """
+    if not is_authenticated(request):
+        # Имя `status` в этой функции занято параметром фильтра, поэтому коды —
+        # числами: модуль fastapi.status здесь затенён (B-075).
+        return JSONResponse({"error": "нужен вход"}, status_code=401)
+    user = current_user(request)
+    is_admin = is_admin_request(request)
+    users = store.users() if is_admin else []
+    _, assignee_id, include_unassigned, only_unassigned, _ = normalize_assignee_filter(
+        assignee, user=user, users=users, is_admin=is_admin
+    )
+    status_value, _ = normalize_status_filter(status)
+    cursor = None
+    after = (after or "").strip()
+    if after:
+        if not CREATED_AT_RE.match(after[:40]):
+            return JSONResponse({"error": "неверный курсор времени"}, status_code=400)
+        cursor = (after[:40], (after_id or "").strip()[:40])
+    total = store.count_rfqs(
+        assignee=assignee_id,
+        include_unassigned=include_unassigned,
+        only_unassigned=only_unassigned,
+        query=(q or "").strip()[:100] or None,
+        status=status_value or None,
+        after=cursor,
+    )
+    return JSONResponse({"new": total})
 
 
 @app.get("/ui/review", response_class=HTMLResponse)
