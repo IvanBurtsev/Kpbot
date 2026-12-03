@@ -148,6 +148,23 @@
   );
 })();
 
+// Подсказка «справа есть ещё пункты» для прокручиваемого меню на телефоне.
+// Без неё обрезанный пункт выглядит как обрезанный, а не как продолжение
+// (B-072). Класс считаем по факту переполнения: на планшете, где всё влезло,
+// затемнения не будет.
+(function () {
+  var nav = document.querySelector(".nav");
+  if (!nav) return;
+  function update() {
+    var more = nav.scrollWidth > nav.clientWidth + 1;
+    var atEnd = nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 2;
+    nav.classList.toggle("can-scroll", more && !atEnd);
+  }
+  nav.addEventListener("scroll", update, { passive: true });
+  window.addEventListener("resize", update);
+  update();
+})();
+
 // Поиск позиции прайса в карточке заявки. Сервер отдаёт только топ-20
 // совпадений, поэтому страница не зависит от размера прайса: раньше в каждой
 // строке лежал <select> со всеми 10 000 позициями (десятки мегабайт HTML).

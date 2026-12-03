@@ -1073,6 +1073,13 @@ tr.needs-attention td {
     width: 100%;
   }
 
+  /* B-073: в колонке flex-basis — это высота. Правило `.filters input[type=search]
+     { flex: 1 1 240px }` растягивало поле поиска на 240 px вниз: выглядело как
+     пустая рамка с подсказкой внизу. В колонке поле растёт только по ширине. */
+  .row.filters input[type=search] {
+    flex: 0 0 auto;
+  }
+
   /* Цвет — не текстовое поле: растянутая на всю ширину палитра выглядит
      как полоса и не помогает выбрать цвет. */
   .row input[type=color] {
@@ -1721,6 +1728,15 @@ code { overflow-wrap: anywhere; }
   }
   .nav::-webkit-scrollbar { display: none; }
   .nav > * { flex: 0 0 auto; }
+
+  /* B-072: справа за краем остались пункты — мягкое затемнение края говорит
+     об этом до того, как человек догадается свайпнуть. Класс ставит app.js и
+     только когда меню действительно не влезло; доскроллили до конца — снимает,
+     иначе последний пункт так и остаётся полупрозрачным. */
+  .nav.can-scroll {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 34px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 34px), transparent 100%);
+  }
 
   /* Очередь на телефоне: главное в карточке, остальное — внутри заявки */
   .inbox-table td[data-label="Получено"],
