@@ -170,6 +170,23 @@ _GUID = re.compile(
 )
 
 
+def _warehouse_label(value: object, names: dict[str, str]) -> str:
+    """Склад для человека: GUID → название из справочника, неизвестный → пусто.
+
+    Регистр остатков часто отдаёт только «Склад_Key», без представления. В проде
+    это дало «СКЛАД 00000000-0000-0000-0000-000000000000» в таблице остатков
+    (B-089): ссылка без названия человеку не помогает, поэтому не показываем её.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text in names:
+        return names[text]
+    if _GUID.match(text):
+        return ""
+    return text
+
+
 def merge_stock_rows(
     rows: list[tuple[str, str, str, str]],
 ) -> list[tuple[str, str, str, str]]:
@@ -387,7 +404,8 @@ class OneCClient:
             if rows:
                 # Склады складываются, GUID-ы превращаются в артикулы: иначе
                 # импорт остатков падал на дублях, а остаток не находился по SKU.
-                return merge_stock_rows(self._resolve_stock_skus(rows))
+                resolved = merge_stock_rows(self._resolve_stock_skus(rows))
+                return self._resolve_warehouse_names(resolved)
             tried.append(register)
         raise OneCError(
             "регистр остатков не найден или в нём нет остатков; пробовали: "
@@ -415,6 +433,25 @@ class OneCClient:
             sku, _name, unit_from_catalog = names.get(key, ("", "", ""))
             resolved.append((sku or key, qty, unit or unit_from_catalog, warehouse))
         return resolved
+
+    def _resolve_warehouse_names(
+        self, rows: list[tuple[str, str, str, str]]
+    ) -> list[tuple[str, str, str, str]]:
+        """GUID склада → «Основной склад»; нулевая или неизвестная ссылка — пусто.
+
+        Без этого в «Остатках» печаталась ссылка `00000000-…` (B-089). Справочник
+        читаем один раз и только если в строках действительно есть GUID.
+        """
+        if not any(_GUID.match(str(row[3] or "")) for row in rows):
+            return rows
+        try:
+            names = self.warehouses()
+        except OneCError:
+            names = {}
+        return [
+            (sku, qty, unit, _warehouse_label(warehouse, names))
+            for sku, qty, unit, warehouse in rows
+        ]
 
     # ---------- справочники ----------
 
@@ -628,7 +665,7 @@ class OneCClient:
                         warehouse_ref = (
                             _text(_exact(item, "склад_key", "склад")) or doc_warehouse_ref
                         )
-                        warehouse = warehouses.get(warehouse_ref, "") or warehouse_ref
+                        warehouse = _warehouse_label(warehouse_ref, warehouses)
                         totals[sku] = totals.get(sku, Decimal(0)) + qty * sign
                         units.setdefault(sku, unit)
                         if warehouse:

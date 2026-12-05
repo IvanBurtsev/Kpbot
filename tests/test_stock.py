@@ -46,6 +46,17 @@ class StockFileTest(unittest.TestCase):
         items = load_stock_items(path)
         self.assertEqual(items[0][0], "Уголок 50х50")
 
+    def test_guid_warehouse_is_not_shown(self) -> None:
+        """B-089: файл с ссылкой склада вместо названия — прочерк, не GUID."""
+        path = _TMP / "stock-guid.csv"
+        path.write_text(
+            "Артикул;Остаток;Склад\n"
+            "KR-001;5;00000000-0000-0000-0000-000000000000\n",
+            encoding="utf-8-sig",
+        )
+        items = load_stock_items(path)
+        self.assertEqual(items[0][3], "")
+
     def test_file_without_quantity_is_rejected(self) -> None:
         from kpbot.domain import ValidationError
 

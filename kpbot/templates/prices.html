@@ -67,7 +67,32 @@
     {% endif %}
   </div>
   {% endif %}
+</section>
 
+<section class="card">
+  {{ pager(pages, page_number, query) }}
+  <table class="cards-table price-table">
+    <thead>
+      <tr><th>Код</th><th>Наименование</th><th>Ед.</th><th class="num">Цена</th><th class="num">НДС</th></tr>
+    </thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td data-label="Код"><code>{{ item.sku }}</code></td>
+        <td data-label="Наименование">{{ item.name }}</td>
+        <td data-label="Ед.">{{ item.unit }}</td>
+        <td data-label="Цена, ₽" class="num">{{ item.price|rub }} ₽</td>
+        <td data-label="НДС" class="num">{% if item.vat_rate is not none %}{{ (item.vat_rate|float * 100)|round(0)|int }}%{% else %}—{% endif %}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted">ничего не найдено</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {{ pager(pages, page_number, query) }}
+</section>
+
+<section class="card">
   <h3>Остатки</h3>
   <p class="muted small">
     Из 1С одной кнопкой или файлом: артикул и количество. Показываются в заявке,
@@ -92,7 +117,7 @@
   {% endif %}
   <p class="muted small">
     Понимаем выгрузку из 1С и наш шаблон: колонки ищутся по смыслу
-    (Код/Артикул, Наименование/Номенклатура, Единица, Цена).
+    (Код/Артикул, Наименование/Номенклатура, Единица, Склад).
   </p>
 
   {% if stock_rows %}
@@ -114,28 +139,5 @@
   </table>
   {% if stock_more %}<p class="muted small">и ещё {{ stock_more }} позиций остатков</p>{% endif %}
   {% endif %}
-</section>
-
-<section class="card">
-  {{ pager(pages, page_number, query) }}
-  <table class="cards-table">
-    <thead>
-      <tr><th>Код</th><th>Наименование</th><th>Ед.</th><th class="num">Цена</th><th class="num">НДС</th></tr>
-    </thead>
-    <tbody>
-      {% for item in items %}
-      <tr>
-        <td data-label="Код"><code>{{ item.sku }}</code></td>
-        <td data-label="Наименование">{{ item.name }}</td>
-        <td data-label="Ед.">{{ item.unit }}</td>
-        <td data-label="Цена, ₽" class="num">{{ item.price|rub }} ₽</td>
-        <td data-label="НДС" class="num">{% if item.vat_rate is not none %}{{ (item.vat_rate|float * 100)|round(0)|int }}%{% else %}—{% endif %}</td>
-      </tr>
-      {% else %}
-      <tr><td colspan="5" class="muted">ничего не найдено</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {{ pager(pages, page_number, query) }}
 </section>
 {% endblock %}

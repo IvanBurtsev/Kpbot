@@ -1347,6 +1347,13 @@ details.resend[open] > summary { margin-bottom: 8px; }
     content: none;
   }
 
+  /* «Остатки»: дата обновления одна на весь блок (она уже в подписи раздела),
+     а в каждой карточке занимала строку и растягивала список — на 390 px
+     остатки вытесняли сам прайс (B-090). */
+  .stock-table td[data-label="Обновлено"] {
+    display: none;
+  }
+
   .cards-table td.edit {
     display: block;
     padding: 12px;

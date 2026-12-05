@@ -59,7 +59,7 @@ from .pipeline import (
     rfq_lines,
     tenant_out_dir,
 )
-from .pricelist import load_price_items_report, load_stock_items, merge_prices
+from .pricelist import load_price_items_report, load_stock_items, merge_prices, warehouse_label
 from .render import DEMO_NOTE, demo_company, render_template, rub
 from .report import build_pilot_report
 from .security import (
@@ -1678,6 +1678,10 @@ def ui_prices(request: Request, q: str = "", flash: str = "", error: str = "", w
     start = (page_number - 1) * page_size
     shown_items = items[start : start + page_size]
     stock_rows = sorted(store.stock_map().values(), key=lambda row: str(row.get("sku") or ""))
+    # Склад приходит из 1С ссылкой (иногда нулевой): показываем название, а
+    # ссылку без названия — прочерком, как и остальные пустые поля (B-089).
+    for row in stock_rows:
+        row["warehouse"] = warehouse_label(row.get("warehouse"))
     # error — отказ (битый файл, чужая валюта, лимит), warning — замечание
     # (пропущенные строки прайса), flash — «готово». Раньше всё печаталось
     # зелёным «ok», и отказ выглядел как успех.

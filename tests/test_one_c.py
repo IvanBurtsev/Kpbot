@@ -87,6 +87,54 @@ class ClientBehaviourTest(unittest.TestCase):
         rows = client.stock()
         self.assertEqual(len(rows), 2)
 
+    def test_stock_warehouse_guid_becomes_name(self) -> None:
+        """B-089: регистр отдаёт «Склад_Key» — в «Остатках» должно быть название."""
+        balance = {
+            "value": [
+                {"Артикул": "KR-001", "Номенклатура": "Уголок",
+                 "КоличествоОстаток": 5,
+                 "Склад_Key": "aaaaaaaa-1111-1111-1111-111111111111"},
+            ]
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if "Balance" in path:
+                return httpx.Response(200, json=balance)
+            if "Catalog_Склады" in path:
+                return httpx.Response(
+                    200,
+                    json={"value": [{
+                        "Ref_Key": "aaaaaaaa-1111-1111-1111-111111111111",
+                        "Description": "Основной склад",
+                    }]},
+                )
+            return httpx.Response(404)
+
+        rows = client_with(handler).stock()
+        self.assertEqual(rows[0][3], "Основной склад")
+
+    def test_stock_zero_guid_warehouse_is_hidden(self) -> None:
+        """Нулевая ссылка склада — прочерк, а не «00000000-…» (B-089)."""
+        balance = {
+            "value": [
+                {"Артикул": "KR-001", "Номенклатура": "Уголок",
+                 "КоличествоОстаток": 5,
+                 "Склад_Key": "00000000-0000-0000-0000-000000000000"},
+            ]
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if "Balance" in path:
+                return httpx.Response(200, json=balance)
+            if "Catalog_Склады" in path:
+                return httpx.Response(200, json={"value": []})
+            return httpx.Response(404)
+
+        rows = client_with(handler).stock()
+        self.assertEqual(rows[0][3], "")
+
 
     def test_wrong_password_is_explained(self) -> None:
         client = client_with(lambda request: httpx.Response(401, text=""))

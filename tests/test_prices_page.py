@@ -271,6 +271,34 @@ class PricesPageTest(unittest.TestCase):
         page = self.client.get("/ui/prices").text
         self.assertIn('<form method="get" action="/ui/prices" class="row filters">', page)
 
+    def test_stock_warehouse_guid_is_not_shown(self) -> None:
+        """B-089: ссылка склада из 1С не печатается в «Остатках»."""
+        store.replace_stock([("A-1", "5", "шт", "00000000-0000-0000-0000-000000000000")])
+        try:
+            page = self.client.get("/ui/prices").text
+        finally:
+            store.replace_stock([])
+        self.assertNotIn("00000000-0000-0000-0000-000000000000", page)
+        self.assertIn('data-label="Склад">—', page)
+
+    def test_price_list_comes_before_stock_on_the_page(self) -> None:
+        """B-090: остатки больше не вытесняют прайс на телефоне."""
+        store.replace_stock([("A-1", "5", "шт", "")])
+        try:
+            page = self.client.get("/ui/prices").text
+        finally:
+            store.replace_stock([])
+        self.assertLess(
+            page.index('class="cards-table price-table"'), page.index("<h3>Остатки</h3>")
+        )
+
+    def test_mobile_hides_per_row_stock_updated(self) -> None:
+        """Дата обновления одна на блок — в каждой карточке остатков она лишняя."""
+        css = self.client.get("/static/app.css").text
+        marker = '.stock-table td[data-label="Обновлено"]'
+        self.assertIn(marker, css)
+        self.assertIn("display: none", css[css.index(marker):][:160])
+
 
 class PricesFeedbackTest(unittest.TestCase):
     """Отказ — красным, замечание — жёлтым, успех — зелёным."""

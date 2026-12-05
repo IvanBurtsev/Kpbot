@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import re
 import sys
 import zipfile
 from dataclasses import dataclass
@@ -584,6 +585,22 @@ def load_price_items_report(
 
 _RUBLE_MARKS = {"", "rub", "rur", "руб", "руб.", "р", "₽", "643"}
 
+_GUID_VALUE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def warehouse_label(value: object) -> str:
+    """Склад для человека: GUID-ссылку не показываем, она ничего не говорит.
+
+    Выгрузки 1С иногда содержат только «Склад_Key» (в проде — нулевую ссылку),
+    и в таблице остатков появлялось «СКЛАД 00000000-0000-0000-0000-000000000000»
+    (B-089). Название подставляет клиент 1С, когда справочник доступен; здесь —
+    последняя защита для файлов и уже сохранённых строк.
+    """
+    text = str(value or "").strip()
+    return "" if _GUID_VALUE.match(text) else text
+
 
 def _currency_code(raw: str) -> str:
     """Валюта строки прайса: пусто и «руб.» — это рубли."""
@@ -721,7 +738,9 @@ def load_stock_items(path: Path) -> list[tuple[str, str, str, str]]:
         if not key:
             continue
         unit = str(row[unit_index] or "").strip() if unit_index is not None and unit_index < len(row) else ""
-        warehouse = str(row[warehouse_index] or "").strip() if warehouse_index is not None and warehouse_index < len(row) else ""
+        warehouse = warehouse_label(
+            row[warehouse_index] if warehouse_index is not None and warehouse_index < len(row) else ""
+        )
         totals[key] = totals.get(key, Decimal("0")) + qty
         units.setdefault(key, unit)
         if warehouse:
