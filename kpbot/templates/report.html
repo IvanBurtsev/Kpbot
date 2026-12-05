@@ -18,19 +18,31 @@
   .stat b { display:block; font-size: 24px; line-height: 1.15; }
   .stat span { color: var(--muted); font-size: 12px; }
   table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
   th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
   .num { text-align: right; white-space: nowrap; }
   .callout { margin-top: 18px; padding: 14px 16px; border-left: 4px solid var(--accent); background: #eff6ff; border-radius: 6px; }
   .foot { margin-top: 26px; color: var(--muted); font-size: 12px; }
+  /* Экранная строка должна стоять ДО @media print: иначе её display перебивал
+     display:none из печатных правил, и ссылка «в интерфейс» печаталась в КП. */
+  .screen-only { display: inline-block; margin-bottom: 14px; font-size: 13px; color: var(--accent); text-decoration: none; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+  .toolbar a { color: var(--accent); text-decoration: none; }
+  .toolbar a.current { font-weight: 700; text-decoration: underline; }
   @media print { body { background:#fff; padding:0; } .sheet { border:0; border-radius:0; padding: 0; } .screen-only { display:none; } }
   @media (max-width: 760px) { .grid { grid-template-columns: repeat(2, 1fr); } body { padding: 12px; } .sheet { padding: 20px; } }
-  .screen-only { display:inline-block; margin-bottom: 14px; font-size: 13px; color: var(--accent); text-decoration: none; }
 </style>
 </head>
 <body>
 <div class="sheet">
-  <a class="screen-only" href="/ui">← в интерфейс</a>
+  <div class="screen-only toolbar">
+    <a href="/ui">← в интерфейс</a>
+    <span class="muted">· период:</span>
+    {% for option in [7, 30, 90, 365] %}
+    <a href="/ui/report?days={{ option }}"{% if days == option %} class="current"{% endif %}>{{ option }}</a>
+    {% endfor %}
+    <span class="muted">дней · печать — Ctrl+P</span>
+  </div>
   <h1>Отчёт пилота</h1>
   <div class="muted">{{ company or "Поставщик" }} · период: {{ days|plural_ru("день", "дня", "дней") }}{% if period_note %} · {{ period_note }}{% endif %}</div>
   <div class="small muted">Сформирован {{ generated_at }}</div>

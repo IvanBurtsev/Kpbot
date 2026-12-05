@@ -1,4 +1,4 @@
-﻿"""Отчёт пилота, раунд 2: согласование числительных и закрытые дефекты раунда 1.
+"""Отчёт пилота, раунд 2: согласование числительных и закрытые дефекты раунда 1.
 
 Каждый тест соответствует пункту docs/HISTORY.md.
 """
@@ -110,6 +110,26 @@ class ReportR3Test(unittest.TestCase):
         before = store.stats()
         report_html(rfqs=2)
         self.assertEqual(store.stats(), before)
+
+    def test_period_toolbar_offers_choices(self) -> None:
+        """B-103: период переключался только через адрес `?days=`."""
+        html = report_html(rfqs=2, days=30)
+        for option in (7, 30, 90, 365):
+            self.assertIn(f'href="/ui/report?days={option}"', html)
+        self.assertIn('class="current"', html)
+
+    def test_print_hides_screen_only(self) -> None:
+        """B-102: правило `.screen-only` стояло после `@media print` и перебивало
+        `display:none` — ссылка «в интерфейс» печаталась в документе клиента."""
+        html = report_html(rfqs=1)
+        base = html.index(".screen-only {")
+        print_rule = html.index("@media print {")
+        self.assertLess(base, print_rule, "печатное правило должно идти после базового")
+
+    def test_long_unmatched_text_wraps(self) -> None:
+        """B-101: строка в 300 знаков растягивала отчёт по горизонтали."""
+        html = report_html(rfqs=1)
+        self.assertIn("overflow-wrap: anywhere", html)
 
 
 if __name__ == "__main__":

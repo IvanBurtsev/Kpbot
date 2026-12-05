@@ -1197,17 +1197,29 @@ class Store:
         }
 
     def unmatched_report(
-        self, days: int = 30, limit: int = 10, *, assignee: str | None = None
+        self,
+        days: int = 30,
+        limit: int = 10,
+        *,
+        assignee: str | None = None,
+        include_unassigned: bool = True,
     ) -> list[dict]:
         """Что чаще всего не сопоставилось: подсказка клиенту, чего нет в прайсе.
 
         assignee ограничивает отчёт заявками одного менеджера: текст строк — это
         содержимое писем, и менеджер не должен видеть переписку коллег.
+        `include_unassigned` учитывает свободные заявки: менеджер видит их в
+        очереди и в счёте заявок отчёта — значит, и строки из них должны попадать
+        сюда, иначе «заявок 1», а «что уточнить» пусто.
         """
         since = (datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))).isoformat()
-        scope = "AND r.assignee = ?" if assignee else ""
+        scope = ""
         params: list[object] = [since]
         if assignee:
+            if include_unassigned:
+                scope = "AND (r.assignee = ? OR r.assignee IS NULL)"
+            else:
+                scope = "AND r.assignee = ?"
             params.append(assignee)
         params.append(max(1, min(int(limit), 50)))
         with closing(self._connect()) as conn:

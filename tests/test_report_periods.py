@@ -98,6 +98,23 @@ class ReportPeriodsTest(unittest.TestCase):
         self.assertIn("@media print", html)
         self.assertIn("МСК", html)
 
+    def test_manager_sees_unassigned_unmatched_lines(self) -> None:
+        """B-100: отчёт считал свободные заявки, а «что уточнить» — только свои.
+
+        Менеджер видел «заявок 1», но пустой список строк: свободная заявка
+        видна ему в очереди, значит её строки должны быть и в отчёте.
+        """
+        own_store, own_pipeline = make_store()
+        own_pipeline.process_text(
+            "невидаль-порошок — 5 шт", sender="free@example.ru", subject="Свободная"
+        )
+        rows = own_store.unmatched_report(30, assignee="manager-1")
+        self.assertTrue(any("невидаль" in row["text"] for row in rows))
+        strict = own_store.unmatched_report(30, assignee="manager-1", include_unassigned=False)
+        self.assertEqual(strict, [])
+        html = build_pilot_report(own_store, days=30, company="ООО Тест", assignee="manager-1")
+        self.assertIn("невидаль-порошок", html)
+
 
 class StatsAndReportAgreeTest(unittest.TestCase):
     """Сводка на /ui/stats и /ui/report считают одно и то же."""
