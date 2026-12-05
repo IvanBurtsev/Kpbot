@@ -16,7 +16,7 @@ kpbot превращает письмо с заявкой от покупате�
 Этот файл — единственное описание продукта. Как поставить и обслуживать —
 [OPERATIONS.md](OPERATIONS.md), что дальше — [ROADMAP.md](ROADMAP.md),
 как подключить 1С — [INTEGRATIONS_1C.md](INTEGRATIONS_1C.md), история
-проверок — [HISTORY.md](HISTORY.md).
+проверок — [HISTORY.md](HISTORY.md). Сводка «всё в одном файле» — [PRODUCT_CONSPECT.md](PRODUCT_CONSPECT.md).
 
 ## 1. Для кого
 

@@ -14,6 +14,7 @@
 просмотры — по `access.log`.
 
 - Что это и для кого — [docs/PRODUCT.md](docs/PRODUCT.md)
+- **Конспект: продукт, процессы, «было → стало»** — [docs/PRODUCT_CONSPECT.md](docs/PRODUCT_CONSPECT.md)
 - Куда движемся — [docs/ROADMAP.md](docs/ROADMAP.md)
 - Как ставить и обслуживать — [docs/OPERATIONS.md](docs/OPERATIONS.md)
 - 1С: подключение и обмен — [docs/INTEGRATIONS_1C.md](docs/INTEGRATIONS_1C.md)
