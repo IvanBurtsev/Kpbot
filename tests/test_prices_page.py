@@ -261,6 +261,16 @@ class PricesPageTest(unittest.TestCase):
         self.assertIn("data-confirm", block)
         self.assertIn("заменены", block)
 
+    def test_mobile_search_form_is_a_filter_row(self) -> None:
+        """B-088: без класса `filters` поле поиска на 390 растягивалось на 240 px.
+
+        Правка B-073 сделана для `.row.filters input[type=search]`; страница
+        «Прайс» использовала просто `.row`, и в колонке `flex-basis: 240px`
+        становился высотой поля.
+        """
+        page = self.client.get("/ui/prices").text
+        self.assertIn('<form method="get" action="/ui/prices" class="row filters">', page)
+
 
 class PricesFeedbackTest(unittest.TestCase):
     """Отказ — красным, замечание — жёлтым, успех — зелёным."""
@@ -351,6 +361,47 @@ class PricesFeedbackTest(unittest.TestCase):
         match = re.search(r'name="q" value="([^"]*)"', page)
         self.assertIsNotNone(match)
         self.assertEqual(len(match.group(1)), 100)
+
+    def test_row_without_name_is_reported(self) -> None:
+        """B-085: строка с артикулом и ценой, но без названия, не исчезает молча."""
+        response = self._upload(
+            "noname.csv",
+            "Код;Наименование;Ед.;Цена\nN-1;Есть имя;шт;10\nN-2;;шт;20\n".encode(),
+        )
+        from urllib.parse import unquote_plus
+
+        self.assertIn("warning=", response.headers["location"])
+        warning = unquote_plus(response.headers["location"].split("warning=", 1)[-1])
+        self.assertIn("без наименования пропущено: 1", warning)
+        self.assertEqual([item.sku for item in store.price_items()], ["N-1"])
+
+    def test_export_import_keeps_names_that_look_like_formulas(self) -> None:
+        """B-086: цикл выгрузка → Excel → загрузка не оставляет апостроф в названии."""
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        self._upload("f.csv", "Код;Наименование;Ед.;Цена\nQ-1;=1+1;шт;10\n".encode())
+        export = self.client.get("/ui/prices/export.xlsx")
+        cells = {cell.value for row in load_workbook(BytesIO(export.content)).active.iter_rows()
+                 for cell in row}
+        self.assertIn("'=1+1", cells, "формула не обезврежена при выгрузке")
+
+        self._upload("export.xlsx", export.content)
+        self.assertEqual(store.price_items()[0].name, "=1+1",
+                         "защитный апостроф остался в названии после обратной загрузки")
+
+    def test_suggestion_finds_part_of_word(self) -> None:
+        """B-087: подсказка ищет «угол» так же, как список на «Прайсе»."""
+        self._upload(
+            "search.csv",
+            "Код;Наименование;Ед.;Цена\nU-1;Уголок поисковый;шт;10\n".encode(),
+        )
+        response = self.client.get(
+            "/ui/prices/search", params={"q": "угол"}, headers={"Accept": "application/json"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("U-1", [item["sku"] for item in response.json()])
 
 
 if __name__ == "__main__":

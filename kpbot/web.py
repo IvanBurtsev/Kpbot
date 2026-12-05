@@ -1796,6 +1796,8 @@ async def ui_prices_upload(request: Request):
         notes.append(f"строк с нечитаемой ценой пропущено: {report.skipped_prices}")
     if report.skipped_rows:
         notes.append(f"строк короче шапки пропущено: {report.skipped_rows}")
+    if report.skipped_no_name:
+        notes.append(f"строк без наименования пропущено: {report.skipped_no_name}")
     return _prices_page(
         flash=f"прайс обновлён: {count} позиций",
         warning="; ".join(notes),
@@ -2062,6 +2064,8 @@ async def ui_setup_price(request: Request):
         notes.append(f"строк с нечитаемой ценой пропущено: {report.skipped_prices}")
     if report.skipped_rows:
         notes.append(f"строк короче шапки пропущено: {report.skipped_rows}")
+    if report.skipped_no_name:
+        notes.append(f"строк без наименования пропущено: {report.skipped_no_name}")
     url = f"/ui/setup?flash={quote(flash)}"
     if notes:
         # Замечание — жёлтым: «шаг 2 готов» и «строки пропущены» одновременно.
@@ -3172,6 +3176,17 @@ async def ui_prices_search(request: Request, q: str = "", limit: int = 20):
             code = item.sku.casefold()
             if code == lowered or code.startswith(lowered):
                 matches.append((item, 1.0 if code == lowered else 0.9))
+                seen.add(item.sku)
+        # Часть слова: список на «Прайсе» ищет подстрокой, а подсказка в карточке
+        # искала только целое слово — «угол» не находило «Уголок», хотя та же
+        # строка есть в списке (B-087). Совпадение подстрокой — ниже точного кода
+        # и словоформ, но выше пустого списка.
+        folded = lowered.replace("ё", "е")
+        for item in index.items:
+            if item.sku in seen:
+                continue
+            if folded in item.name.casefold().replace("ё", "е"):
+                matches.append((item, 0.7))
                 seen.add(item.sku)
         for item, score in index.top(query, size):
             if item.sku not in seen:

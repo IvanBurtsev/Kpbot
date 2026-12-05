@@ -184,6 +184,20 @@ def _safe_cell(value: object) -> str:
     return "'" + text if text.startswith(_FORMULA_START) else text
 
 
+def _from_safe_cell(text: str) -> str:
+    """Снять защитный апостроф, который ставит выгрузка.
+
+    Выгрузка прайса пишет «'=1+1», чтобы Excel не посчитал название формулой.
+    Без снятия на входе этот апостроф оставался в названии: обычный цикл
+    «выгрузил → поправил в Excel → загрузил» портил позицию (B-086). Апостроф
+    снимается только перед символами, с которых начинается формула, — остальные
+    названия не трогаем.
+    """
+    if len(text) > 1 and text[0] == "'" and text[1] in _FORMULA_START:
+        return text[1:]
+    return text
+
+
 def write_csv(path: Path, items: list[PriceItem] | None = None) -> Path:
     items = items or default_price_items()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -419,6 +433,9 @@ class PriceLoadReport:
     # Строки, в которых есть данные, но не хватает колонок до цены: раньше они
     # молча выпадали, и «прайс обновлён» скрывало потерю позиции.
     skipped_rows: int = 0
+    # Строки с артикулом и ценой, но без наименования: позиция бесполезна в КП,
+    # однако и пропадать молча не должна — считаем и говорим вслух.
+    skipped_no_name: int = 0
 
 
 def load_price_items(
@@ -481,6 +498,7 @@ def load_price_items_report(
     duplicates = 0
     skipped_prices = 0
     skipped_rows = 0
+    skipped_no_name = 0
     foreign: set[str] = set()
     for row in rows:
         if len(row) <= max(columns["name"], columns["price"]):
@@ -494,14 +512,15 @@ def load_price_items_report(
                 return ""
             return str(row[index] or "").strip()
 
-        sku = cell("sku")
-        name = cell("name")
-        unit = normalize_unit_label(cell("unit") or "шт")
+        sku = _from_safe_cell(cell("sku"))
+        name = _from_safe_cell(cell("name"))
+        unit = normalize_unit_label(_from_safe_cell(cell("unit")) or "шт")
         currency = _currency_code(cell("currency"))
         if currency != "RUB":
             foreign.add(currency)
             continue
         if not name:
+            skipped_no_name += 1
             continue
         if not sku:
             # Артикул не задан: генерируем свободный, а не занятый в этом файле.
@@ -544,6 +563,8 @@ def load_price_items_report(
         log.warning("в прайсе %s строк с нечитаемой или отрицательной ценой — пропущены", skipped_prices)
     if skipped_rows:
         log.warning("в прайсе %s строк короче шапки — пропущены", skipped_rows)
+    if skipped_no_name:
+        log.warning("в прайсе %s строк без наименования — пропущены", skipped_no_name)
     if foreign:
         raise ValidationError(
             f"прайс в валюте {', '.join(sorted(foreign))}: цены не пересчитываются "
@@ -557,6 +578,7 @@ def load_price_items_report(
         duplicates=duplicates,
         skipped_prices=skipped_prices,
         skipped_rows=skipped_rows,
+        skipped_no_name=skipped_no_name,
     )
 
 

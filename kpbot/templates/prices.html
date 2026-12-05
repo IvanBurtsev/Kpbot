@@ -26,7 +26,9 @@
     {% if query %}· найдено {{ matched }}{% endif %}
   </p>
 
-  <form method="get" action="/ui/prices" class="row">
+  {# filters — та же колонка с полем поиска, что на «Заявках»: без класса поле
+     растягивалось в высоту на 240 px (B-088, продолжение B-073). #}
+  <form method="get" action="/ui/prices" class="row filters">
     <input type="search" name="q" value="{{ query }}" placeholder="поиск по названию или коду">
     <button type="submit" class="mini">Найти</button>
     {% if query %}<a class="mini" href="/ui/prices">Сбросить</a>{% endif %}
