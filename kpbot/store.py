@@ -227,6 +227,50 @@ def escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _touch_price_meta(conn, now: str) -> None:
+    """Дата «обновлён» на странице прайса читается из `price_meta`, не из строк.
+
+    `price_updated_at()` смотрит только в `price_meta`: правка одной позиции без
+    этой записи оставила бы старую дату, и человек решил бы, что ничего не вышло.
+    """
+    conn.execute(
+        "INSERT INTO price_meta(k, v) VALUES ('updated_at', ?)"
+        " ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+        (now,),
+    )
+
+
+def _price_item_from_row(row) -> PriceItem:
+    """Строка `price_items` → `PriceItem` с той же защитой от старых ставок.
+
+    Один разбор на всё: страница прайса, правка одной позиции и подсказка в
+    карточке обязаны видеть 20 % одинаково — как «ставка клиента» с записью в
+    журнал, а не как законную ставку.
+    """
+    raw_rate = row["vat_rate"]
+    rate = Decimal(str(raw_rate)) if raw_rate not in (None, "") else None
+    if rate is not None and rate not in LEGAL_VAT_RATES:
+        # Старый прайс с 20% не должен выпускать документы с 20%:
+        # ставка строки заменяется ставкой клиента (законной).
+        if row["sku"] not in _legacy_rate_warned:
+            _legacy_rate_warned.add(row["sku"])
+            log.warning(
+                "позиция %s: ставка НДС %.0f%% не применяется с 01.01.2026 — "
+                "беру ставку клиента",
+                row["sku"],
+                rate * 100,
+            )
+        rate = None
+    return PriceItem(
+        sku=row["sku"],
+        name=row["name"],
+        unit=row["unit"],
+        price=Decimal(row["price"]),
+        currency=row["currency"],
+        vat_rate=rate,
+    )
+
+
 # Сколько подтверждений нужно паре «формулировка → артикул», чтобы разбор начал
 # ей доверять. Правило одно на всех: им пользуются и разбор письма (learned_sku),
 # и вкладка «Обучение» в админке, иначе интерфейс показывает одно, а код делает другое.
@@ -441,33 +485,90 @@ class Store:
             rows = conn.execute(
                 "SELECT sku, name, unit, price, currency, vat_rate FROM price_items ORDER BY sku"
             ).fetchall()
-        result: list[PriceItem] = []
-        for row in rows:
-            raw_rate = row["vat_rate"]
-            rate = Decimal(str(raw_rate)) if raw_rate not in (None, "") else None
-            if rate is not None and rate not in LEGAL_VAT_RATES:
-                # Старый прайс с 20% не должен выпускать документы с 20%:
-                # ставка строки заменяется ставкой клиента (законной).
-                if row["sku"] not in _legacy_rate_warned:
-                    _legacy_rate_warned.add(row["sku"])
-                    log.warning(
-                        "позиция %s: ставка НДС %.0f%% не применяется с 01.01.2026 — "
-                        "беру ставку клиента",
-                        row["sku"],
-                        rate * 100,
-                    )
-                rate = None
-            result.append(
-                PriceItem(
-                    sku=row["sku"],
-                    name=row["name"],
-                    unit=row["unit"],
-                    price=Decimal(row["price"]),
-                    currency=row["currency"],
-                    vat_rate=rate,
-                )
+        return [_price_item_from_row(row) for row in rows]
+
+    def price_item(self, sku: str) -> PriceItem | None:
+        """Позиция по артикулу — точное совпадение, регистр важен.
+
+        Артикул в форме правки/удаления приходит скрытым полем. Сравнивать его
+        без учёта регистра нельзя: в легаси-прайсе могут лежать `KR-001` и
+        `kr-001` двумя строками, и запрос «kr-001» стал бы неоднозначным.
+        """
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT sku, name, unit, price, currency, vat_rate FROM price_items"
+                " WHERE sku = ?",
+                (sku,),
+            ).fetchone()
+        return _price_item_from_row(row) if row else None
+
+    def price_sku_taken(self, sku: str) -> bool:
+        """Занят ли артикул — без учёта регистра.
+
+        На `PRIMARY KEY` полагаться нельзя: в SQLite он сравнивает побайтно, а
+        кириллический `lower()` в SQL не работает вовсе. Поэтому сравнение —
+        в Python через `casefold`.
+        """
+        target = str(sku).casefold()
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT sku FROM price_items").fetchall()
+        return any(str(row["sku"]).casefold() == target for row in rows)
+
+    def add_price_item(self, item: PriceItem) -> None:
+        now = utcnow()
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO price_items(sku, name, unit, price, currency, vat_rate, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    item.sku,
+                    item.name,
+                    item.unit,
+                    str(item.price),
+                    item.currency,
+                    str(item.vat_rate) if item.vat_rate is not None else None,
+                    now,
+                ),
             )
-        return result
+            _touch_price_meta(conn, now)
+
+    def update_price_item(
+        self,
+        sku: str,
+        *,
+        name: str,
+        unit: str,
+        price: Decimal,
+        currency: str,
+        vat_rate: Decimal | None,
+    ) -> bool:
+        """Меняет поля позиции; артикул и валюта остаются как были.
+
+        Возврат `False` — позиции уже нет (её удалили во второй вкладке),
+        обработчик покажет это человеку, а не 500.
+        """
+        now = utcnow()
+        with closing(self._connect()) as conn, conn:
+            changed = conn.execute(
+                "UPDATE price_items SET name = ?, unit = ?, price = ?, currency = ?,"
+                " vat_rate = ?, updated_at = ? WHERE sku = ?",
+                (name, unit, str(price), currency,
+                 str(vat_rate) if vat_rate is not None else None, now, sku),
+            ).rowcount
+            if not changed:
+                return False
+            _touch_price_meta(conn, now)
+        return True
+
+    def delete_price_item(self, sku: str) -> bool:
+        """Удаляет позицию; `False` — её уже нет (повтор или чужая вкладка)."""
+        now = utcnow()
+        with closing(self._connect()) as conn, conn:
+            changed = conn.execute("DELETE FROM price_items WHERE sku = ?", (sku,)).rowcount
+            if not changed:
+                return False
+            _touch_price_meta(conn, now)
+        return True
 
     def price_count(self) -> int:
         with closing(self._connect()) as conn:

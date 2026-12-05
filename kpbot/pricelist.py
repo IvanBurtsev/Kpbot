@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from .config import LEGAL_VAT_RATES
-from .domain import PriceItem, ValidationError
+from .domain import PriceItem, ValidationError, check_vat_rate
 from .extract import canonical_unit
 
 log = logging.getLogger("kpbot.pricelist")
@@ -353,6 +353,69 @@ def normalize_unit_label(raw: str) -> str:
     уйдёт человеку на проверку без причины.
     """
     return canonical_unit(raw) or "шт"
+
+
+# Ручная правка прайса: пределы полей. Артикул — идентификатор, поэтому длиннее
+# 64 знаков его не принимаем; название в 500 — как колонка «Наименование» в 1С.
+MAX_SKU_LENGTH = 64
+MAX_NAME_LENGTH = 500
+MAX_UNIT_LENGTH = 20
+MAX_PRICE = Decimal("1000000000")
+_PRICE_CENT = Decimal("0.01")
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def price_item_from_form(
+    *,
+    sku: str,
+    name: str,
+    unit: str,
+    price: str,
+    vat_rate: str,
+    currency: str = "RUB",
+) -> PriceItem:
+    """Позиция из полей формы «Прайс» — с человеческими причинами отказа.
+
+    Ошибки — `ValidationError` с текстом для красной плашки, а не с именем поля:
+    человек вводит цену «abc» и должен прочитать «цена: не число», а не стек.
+    Артикул и валюта при правке не меняются, поэтому их принимает вызывающий код.
+    """
+    sku = str(sku or "").strip()
+    if not sku:
+        raise ValidationError("артикул обязателен")
+    if _CONTROL_CHARS.search(sku):
+        raise ValidationError("в артикуле не должно быть управляющих символов")
+    if len(sku) > MAX_SKU_LENGTH:
+        raise ValidationError(f"артикул длиннее {MAX_SKU_LENGTH} символов")
+
+    name = _CONTROL_CHARS.sub("", str(name or "")).strip()
+    if not name:
+        raise ValidationError("наименование обязательно")
+    if len(name) > MAX_NAME_LENGTH:
+        raise ValidationError(f"наименование длиннее {MAX_NAME_LENGTH} символов")
+
+    clean_unit = normalize_unit_label(str(unit or ""))
+    if len(clean_unit) > MAX_UNIT_LENGTH:
+        raise ValidationError(f"единица длиннее {MAX_UNIT_LENGTH} символов")
+
+    try:
+        value = decimal_from_text(price)
+    except ValidationError as exc:
+        raise ValidationError(f"цена: {exc}") from None
+    if value < 0:
+        raise ValidationError("цена не может быть отрицательной")
+    if value > MAX_PRICE:
+        raise ValidationError("цена больше 1 000 000 000 ₽")
+    if value != value.quantize(_PRICE_CENT):
+        # «1.234» — не «округлим до 1,23»: округление цены молча меняет документ.
+        raise ValidationError("в цене больше двух знаков после запятой")
+
+    rate = vat_rate_from_text(vat_rate)
+    if rate is not None:
+        check_vat_rate(rate)
+    return PriceItem(
+        sku=sku, name=name, unit=clean_unit, price=value, currency=currency, vat_rate=rate
+    )
 
 
 def merge_prices(

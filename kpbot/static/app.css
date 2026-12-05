@@ -1928,3 +1928,35 @@ code { overflow-wrap: anywhere; }
   /* Переключатель страниц переносится, а не выдавливает «старее» за экран. */
   .pager { flex-wrap: wrap; row-gap: 6px; }
 }
+
+/* ========== ПРАЙС: РУЧНАЯ ПРАВКА (05.12.2026) ========== */
+
+/* Ячейка «Действия»: «Изменить» и «Удалить» в одну строку справа. Без этой
+   сетки две ссылки/формы разъезжались по высоте и переносили строку прайса. */
+.price-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.price-actions form {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  /* На телефоне строка прайса — карточка, действия идут под ценой. Кнопки
+     не меньше 44 px: по ним жмут пальцем, а не мышью. */
+  .price-actions {
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .price-actions .mini,
+  .price-actions button {
+    flex: 1 1 auto;
+    min-height: 44px;
+    padding: 10px 12px;
+  }
+}

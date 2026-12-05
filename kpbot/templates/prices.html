@@ -33,6 +33,9 @@
     <button type="submit" class="mini">Найти</button>
     {% if query %}<a class="mini" href="/ui/prices">Сбросить</a>{% endif %}
     <a class="button mini" href="/ui/prices/export.xlsx">Выгрузить прайс (XLSX)</a>
+    {% if can_edit %}
+    <a class="button mini" href="/ui/prices/new{% if query or page_number > 1 %}?{{ {'q': query, 'page': page_number}|urlencode }}{% endif %}">Добавить позицию</a>
+    {% endif %}
   </form>
 
   {% if can_edit %}
@@ -73,7 +76,7 @@
   {{ pager(pages, page_number, query) }}
   <table class="cards-table price-table">
     <thead>
-      <tr><th>Код</th><th>Наименование</th><th>Ед.</th><th class="num">Цена</th><th class="num">НДС</th></tr>
+      <tr><th>Код</th><th>Наименование</th><th>Ед.</th><th class="num">Цена</th><th class="num">НДС</th>{% if can_edit %}<th class="num">Действия</th>{% endif %}</tr>
     </thead>
     <tbody>
       {% for item in items %}
@@ -83,9 +86,22 @@
         <td data-label="Ед.">{{ item.unit }}</td>
         <td data-label="Цена, ₽" class="num">{{ item.price|rub }} ₽</td>
         <td data-label="НДС" class="num">{% if item.vat_rate is not none %}{{ (item.vat_rate|float * 100)|round(0)|int }}%{% else %}—{% endif %}</td>
+        {% if can_edit %}
+        <td data-label="Действия" class="edit price-actions">
+          <a class="button mini" href="/ui/prices/edit?{{ {'sku': item.sku, 'q': query, 'page': page_number}|urlencode }}">Изменить</a>
+          <form method="post" action="/ui/prices/delete" class="inline"
+                data-confirm="Удалить позицию «{{ item.name }}» из прайса? Открытые заявки не изменятся — в них снимок КП.">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="sku" value="{{ item.sku }}">
+            {% if query %}<input type="hidden" name="q" value="{{ query }}">{% endif %}
+            {% if page_number > 1 %}<input type="hidden" name="page" value="{{ page_number }}">{% endif %}
+            <button type="submit" class="mini">Удалить</button>
+          </form>
+        </td>
+        {% endif %}
       </tr>
       {% else %}
-      <tr><td colspan="5" class="muted">ничего не найдено{% if query %} по запросу «{{ query }}» — <a href="/ui/prices">сбросить</a>{% endif %}</td></tr>
+      <tr><td colspan="{% if can_edit %}6{% else %}5{% endif %}" class="muted">ничего не найдено{% if query %} по запросу «{{ query }}» — <a href="/ui/prices">сбросить</a>{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>

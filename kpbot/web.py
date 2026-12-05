@@ -46,7 +46,7 @@ from .cabinet_store import (
     CabinetStore,
 )
 from .config import LEGAL_VAT_RATES, settings
-from .domain import LineStatus, RfqLine, RfqStatus, ValidationError, quantity
+from .domain import LineStatus, PriceItem, RfqLine, RfqStatus, ValidationError, quantity
 from .export import build_rfq_xlsx, check_1c_sheet
 from .mailer import MailError, Mailer, build_kp_message, load_attachments, reply_subject
 from .mailparse import sender_address, sender_display_name
@@ -59,7 +59,13 @@ from .pipeline import (
     rfq_lines,
     tenant_out_dir,
 )
-from .pricelist import load_price_items_report, load_stock_items, merge_prices, warehouse_label
+from .pricelist import (
+    load_price_items_report,
+    load_stock_items,
+    merge_prices,
+    price_item_from_form,
+    warehouse_label,
+)
 from .render import DEMO_NAMES, DEMO_NOTE, demo_company, render_template, rub
 from .report import build_pilot_report
 from .security import (
@@ -1713,6 +1719,309 @@ def ui_prices(request: Request, q: str = "", flash: str = "", error: str = "", w
     )
 
 
+# ---------- ручная правка прайса (CRUD) ----------
+#
+# Одна позиция за раз: артикул — идентификатор, поэтому при правке не меняется
+# (переименовать = удалить и добавить заново). Ошибки формы возвращаются той же
+# страницей с кодом 400 и введёнными значениями — в отличие от загрузки файла,
+# пять полей перерисовать можно, а потерю ввода человек не прощает.
+
+
+def _price_list_page(request: Request) -> int:
+    return safe_int(request.query_params.get("page"), 1, 1, 10000)
+
+
+def _price_list_url(q: str = "", page_number: int = 1) -> str:
+    """Хвост адреса возврата на прайс: поиск и страница не теряются."""
+    params = []
+    if q:
+        params.append(f"q={quote(q[:100])}")
+    if page_number > 1:
+        params.append(f"page={page_number}")
+    return ("?" + "&".join(params)) if params else ""
+
+
+def _vat_text(rate: Decimal | None) -> str:
+    return "ставка клиента" if rate is None else f"{rate * 100:.0f}%"
+
+
+def _price_text(value: Decimal) -> str:
+    """Цена для поля формы: с запятой, как её пишет человек и показывает список."""
+    return f"{value:.2f}".replace(".", ",")
+
+
+def _price_values_from_item(item: PriceItem) -> dict[str, str]:
+    return {
+        "sku": item.sku,
+        "name": item.name,
+        "unit": item.unit,
+        "price": _price_text(item.price),
+        # `:g` на Decimal оставлял «10.0»: в select это не совпадало с «10»,
+        # и форма показывала «10.0 % — не применяется» вместо выбранной ставки.
+        "vat_rate": "" if item.vat_rate is None else f"{item.vat_rate * 100:.0f}",
+    }
+
+
+def _price_values_from_form(form) -> dict[str, str]:
+    """Введённое человеком — обратно в форму после отказа (400), без потери причин.
+
+    Пределы здесь щедрые и только от гигантского тела запроса: обрезать до
+    `maxlength` нельзя — тогда «слишком длинный артикул» молча превращался бы в
+    допустимый, и проверка не срабатывала.
+    """
+    return {
+        "sku": str(form.get("sku") or "").strip()[:200],
+        "name": str(form.get("name") or "")[:2000],
+        "unit": str(form.get("unit") or "")[:200],
+        "price": str(form.get("price") or "")[:200],
+        "vat_rate": str(form.get("vat_rate") or "")[:32],
+    }
+
+
+def _price_form_page(
+    request: Request,
+    *,
+    mode: str,
+    action: str,
+    values: dict[str, str],
+    error: str = "",
+    item: PriceItem | None = None,
+    code: int = 200,
+    q: str = "",
+    list_page: int = 1,
+    missing_sku: str = "",
+    not_found: bool = False,
+) -> HTMLResponse:
+    return page(
+        "price_item.html",
+        request,
+        code=code,
+        active_page="prices",
+        mode=mode,
+        action=action,
+        values=values,
+        error=error,
+        item=item,
+        q=q,
+        list_page=list_page,
+        back=_price_list_url(q, list_page),
+        missing_sku=missing_sku,
+        not_found=not_found,
+    )
+
+
+def _price_changes(before: PriceItem, after: PriceItem) -> str:
+    """Что именно изменилось — в журнал, а не «позиция обновлена» без подробностей."""
+    parts = []
+    if before.name != after.name:
+        parts.append("название")
+    if before.unit != after.unit:
+        parts.append(f"единица {before.unit} → {after.unit}")
+    if before.price != after.price:
+        parts.append(f"цена {rub(before.price)} → {rub(after.price)}")
+    if before.vat_rate != after.vat_rate:
+        parts.append(f"НДС {_vat_text(before.vat_rate)} → {_vat_text(after.vat_rate)}")
+    return "; ".join(parts)
+
+
+def _price_edit_denied(request: Request):
+    """Общая проверка входа для ручной правки: админ, затем CSRF и лимит.
+
+    Порядок как у загрузки прайса: аноним — на вход, менеджер — 403, без
+    токена — 403. Поэтому матрица ролей видит те же коды, что у `upload`.
+    """
+    if not is_authenticated(request):
+        return login_redirect(request)
+    if not is_admin_request(request):
+        return PlainTextResponse("прайс меняет только администратор", status_code=403)
+    return None
+
+
+@app.get("/ui/prices/new", response_class=HTMLResponse)
+def ui_prices_new(request: Request, q: str = ""):
+    """Форма новой позиции. Пустой прайс — не причина отказывать."""
+    denied = admin_only(request)
+    if denied is not None:
+        return denied
+    return _price_form_page(
+        request,
+        mode="new",
+        action="/ui/prices/new",
+        values={"sku": "", "name": "", "unit": "", "price": "", "vat_rate": ""},
+        q=q.strip()[:100],
+        list_page=_price_list_page(request),
+    )
+
+
+@app.get("/ui/prices/edit", response_class=HTMLResponse)
+def ui_prices_edit(request: Request, sku: str = "", q: str = ""):
+    """Форма правки по точному артикулу; неизвестный — страница 404, не 500."""
+    denied = admin_only(request)
+    if denied is not None:
+        return denied
+    list_page = _price_list_page(request)
+    item = store.price_item(sku)
+    if item is None:
+        return _price_form_page(
+            request,
+            mode="edit",
+            action="/ui/prices/edit",
+            values={"sku": sku[:64], "name": "", "unit": "", "price": "", "vat_rate": ""},
+            code=404,
+            q=q.strip()[:100],
+            list_page=list_page,
+            missing_sku=sku[:64],
+            not_found=True,
+        )
+    return _price_form_page(
+        request,
+        mode="edit",
+        action="/ui/prices/edit",
+        values=_price_values_from_item(item),
+        item=item,
+        q=q.strip()[:100],
+        list_page=list_page,
+    )
+
+
+@app.post("/ui/prices/new")
+async def ui_prices_new_save(request: Request):
+    denied = _price_edit_denied(request)
+    if denied is not None:
+        return denied
+    form = await request.form()
+    if not verify_csrf(settings.session_secret, session_of(request), str(form.get(CSRF_FIELD, ""))):
+        return PlainTextResponse("csrf failed", status_code=403)
+    if not limiter.allow(f"price_crud:{rate_key(request)}"):
+        return PlainTextResponse("слишком много изменений прайса — подождите минуту", status_code=429)
+
+    values = _price_values_from_form(form)
+    q = str(form.get("q") or "").strip()[:100]
+    list_page = safe_int(form.get("page"), 1, 1, 10000)
+    try:
+        item = price_item_from_form(
+            sku=values["sku"],
+            name=values["name"],
+            unit=values["unit"],
+            price=values["price"],
+            vat_rate=values["vat_rate"],
+        )
+    except ValidationError as exc:
+        return _price_form_page(
+            request, mode="new", action="/ui/prices/new", values=values,
+            error=str(exc), code=400, q=q, list_page=list_page,
+        )
+    if store.price_sku_taken(item.sku):
+        return _price_form_page(
+            request, mode="new", action="/ui/prices/new", values=values,
+            error=(
+                f"артикул «{item.sku}» уже есть в прайсе: артикул должен быть "
+                "уникален без учёта регистра"
+            ),
+            code=400, q=q, list_page=list_page,
+        )
+    try:
+        store.add_price_item(item)
+    except sqlite3.IntegrityError:
+        # Между проверкой выше и вставкой артикул мог занять второй админ:
+        # PRIMARY KEY регистрочувствительный, но гонку не ловит — отвечаем как дубль.
+        return _price_form_page(
+            request, mode="new", action="/ui/prices/new", values=values,
+            error=f"артикул «{item.sku}» уже есть в прайсе — обновите список",
+            code=400, q=q, list_page=list_page,
+        )
+    store.log_event(
+        "price_item_add",
+        actor_of(request),
+        f"{item.sku} · {item.name[:80]} · {rub(item.price)} · НДС {_vat_text(item.vat_rate)}",
+    )
+    return _prices_page(flash=f"позиция добавлена: {item.sku}", q=q, page_number=list_page)
+
+
+@app.post("/ui/prices/edit")
+async def ui_prices_edit_save(request: Request):
+    denied = _price_edit_denied(request)
+    if denied is not None:
+        return denied
+    form = await request.form()
+    if not verify_csrf(settings.session_secret, session_of(request), str(form.get(CSRF_FIELD, ""))):
+        return PlainTextResponse("csrf failed", status_code=403)
+    if not limiter.allow(f"price_crud:{rate_key(request)}"):
+        return PlainTextResponse("слишком много изменений прайса — подождите минуту", status_code=429)
+
+    original = str(form.get("original_sku") or "").strip()
+    values = _price_values_from_form(form)
+    values["sku"] = original[:64]
+    q = str(form.get("q") or "").strip()[:100]
+    list_page = safe_int(form.get("page"), 1, 1, 10000)
+    existing = store.price_item(original)
+    if existing is None:
+        # Позицию удалили во второй вкладке: не 500, а понятная страница.
+        return _price_form_page(
+            request, mode="edit", action="/ui/prices/edit", values=values,
+            code=404, q=q, list_page=list_page,
+            missing_sku=original[:64], not_found=True,
+        )
+    try:
+        updated = price_item_from_form(
+            sku=existing.sku,
+            name=values["name"],
+            unit=values["unit"],
+            price=values["price"],
+            vat_rate=values["vat_rate"],
+            currency=existing.currency,
+        )
+    except ValidationError as exc:
+        return _price_form_page(
+            request, mode="edit", action="/ui/prices/edit", values=values,
+            item=existing, error=str(exc), code=400, q=q, list_page=list_page,
+        )
+    changed = _price_changes(existing, updated)
+    if not store.update_price_item(
+        existing.sku,
+        name=updated.name,
+        unit=updated.unit,
+        price=updated.price,
+        currency=existing.currency,
+        vat_rate=updated.vat_rate,
+    ):
+        return _price_form_page(
+            request, mode="edit", action="/ui/prices/edit", values=values,
+            code=404, q=q, list_page=list_page,
+            missing_sku=existing.sku[:64], not_found=True,
+        )
+    store.log_event(
+        "price_item_update", actor_of(request), f"{existing.sku} · {changed or 'без изменений'}"
+    )
+    return _prices_page(flash=f"позиция обновлена: {existing.sku}", q=q, page_number=list_page)
+
+
+@app.post("/ui/prices/delete")
+async def ui_prices_delete(request: Request):
+    denied = _price_edit_denied(request)
+    if denied is not None:
+        return denied
+    form = await request.form()
+    if not verify_csrf(settings.session_secret, session_of(request), str(form.get(CSRF_FIELD, ""))):
+        return PlainTextResponse("csrf failed", status_code=403)
+    if not limiter.allow(f"price_crud:{rate_key(request)}"):
+        return PlainTextResponse("слишком много изменений прайса — подождите минуту", status_code=429)
+
+    sku = str(form.get("sku") or "").strip()[:64]
+    q = str(form.get("q") or "").strip()[:100]
+    list_page = safe_int(form.get("page"), 1, 1, 10000)
+    if not sku:
+        return _prices_page(error="артикул не указан — нечего удалять", q=q, page_number=list_page)
+    if not store.delete_price_item(sku):
+        # Уже удалили (вторая вкладка или повтор F5): говорим, а не 500.
+        return _prices_page(
+            error=f"позиция «{sku}» не найдена — возможно, её уже удалили",
+            q=q, page_number=list_page,
+        )
+    store.log_event("price_item_delete", actor_of(request), sku)
+    return _prices_page(flash=f"позиция удалена: {sku}", q=q, page_number=list_page)
+
+
 @app.get("/ui/prices/export.xlsx")
 async def ui_prices_export(request: Request):
     """Выгрузка текущего прайса в XLSX: править в Excel и загрузить обратно.
@@ -3279,10 +3588,18 @@ def _file_too_big() -> str:
 
 
 def _prices_page(
-    *, flash: str = "", error: str = "", warning: str = ""
+    *, flash: str = "", error: str = "", warning: str = "", q: str = "", page_number: int = 1
 ) -> RedirectResponse:
-    """Возврат на прайс: «готово» — зелёным, отказ — красным, замечание — жёлтым."""
+    """Возврат на прайс: «готово» — зелёным, отказ — красным, замечание — жёлтым.
+
+    `q`/`page` едут вместе с сообщением: правка из поиска на третьей странице
+    возвращает туда же, а не в начало списка.
+    """
     params = []
+    if q:
+        params.append(f"q={quote(q[:100])}")
+    if page_number > 1:
+        params.append(f"page={page_number}")
     if flash:
         params.append(f"flash={quote(flash[:300])}")
     if error:

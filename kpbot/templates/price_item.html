@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}{% if mode == "new" %}Новая позиция прайса{% else %}Позиция прайса{% endif %} · kpbot{% endblock %}
+{% block content %}
+<section class="card">
+  <p><a class="mini" href="/ui/prices{{ back }}">← к прайсу</a></p>
+
+  {% if not_found %}
+  <h1>Позиция не найдена</h1>
+  <p class="error">
+    {% if missing_sku %}Артикул «{{ missing_sku }}» не найден в прайсе.{% else %}Артикул не указан — непонятно, какую позицию открывать.{% endif %}
+  </p>
+  <p class="muted small">
+    Возможно, позицию уже удалили в другой вкладке. Выберите её заново в
+    <a href="/ui/prices{{ back }}">списке прайса</a>.
+  </p>
+  {% else %}
+  <h1>{% if mode == "new" %}Добавить позицию{% else %}Изменить позицию{% endif %}</h1>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+  <form method="post" action="{{ action }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+    {% if list_page > 1 %}<input type="hidden" name="page" value="{{ list_page }}">{% endif %}
+
+    {% if mode == "edit" %}
+    <input type="hidden" name="original_sku" value="{{ values.sku }}">
+    <p class="small">Артикул: <code>{{ values.sku }}</code>
+      <span class="muted">— не меняется: это идентификатор позиции в заявках и документах.
+        Переименовать = удалить и добавить заново.</span></p>
+    {% else %}
+    <label>Код/артикул
+      <input type="text" name="sku" value="{{ values.sku }}" required maxlength="64"
+             autocomplete="off" spellcheck="false" placeholder="например, KR-001">
+    </label>
+    {% endif %}
+
+    <label>Наименование
+      <input type="text" name="name" value="{{ values.name }}" required maxlength="500">
+    </label>
+
+    <div class="row">
+      <label>Единица
+        <input type="text" name="unit" value="{{ values.unit }}" maxlength="20" placeholder="шт">
+      </label>
+      <label>Цена, ₽
+        <input type="text" name="price" value="{{ values.price }}" required
+               inputmode="decimal" placeholder="1 234,50">
+      </label>
+    </div>
+    <p class="muted small">Единица приводится к одной форме («кв.м» → м2), пустая — «шт».
+      В цене не больше двух знаков после запятой; пробелы разрядов и запятая понимаются.</p>
+
+    <label>Ставка НДС
+      <select name="vat_rate">
+        <option value="" {% if not values.vat_rate %}selected{% endif %}>ставка клиента</option>
+        {% for rate in ["22", "10", "7", "5", "0"] %}
+        <option value="{{ rate }}" {% if values.vat_rate == rate %}selected{% endif %}>{{ rate }} %</option>
+        {% endfor %}
+        {% if values.vat_rate and values.vat_rate not in ["22", "10", "7", "5", "0"] %}
+        <option value="{{ values.vat_rate }}" selected>{{ values.vat_rate }} % — не применяется с 01.01.2026</option>
+        {% endif %}
+      </select>
+    </label>
+    <p class="muted small">Законные ставки: 22 % (основная), 10 %, 7 %, 5 %, 0 %. 20 % и 18 %
+      не применяются с 01.01.2026; пусто — ставка клиента из настроек.</p>
+
+    <div class="form-actions">
+      <button class="primary" type="submit">{% if mode == "new" %}Добавить{% else %}Сохранить{% endif %}</button>
+      <a class="button mini" href="/ui/prices{{ back }}">Отмена</a>
+    </div>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}
