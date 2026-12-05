@@ -2521,6 +2521,7 @@ async def render_admin(
     flash: str = "",
     warning: str = "",
     error: str = "",
+    secret_once: str = "",
     code: int = 200,
 ):
     denied = admin_only(request)
@@ -2561,6 +2562,10 @@ async def render_admin(
         flash=flash[:200],
         warning=warning[:300],
         error=error[:300],
+        # Пароль, который показывается один раз. Отдельным полем, а не в flash:
+        # flash живёт в адресе и обрезается до 300 знаков — с длинным названием
+        # компании или почтой пароль молча срезался, и клиент не мог войти.
+        secret_once=secret_once[:400],
         **context,
     )
 
@@ -3197,9 +3202,12 @@ async def ui_admin_client_create(request: Request):
             status_code=status.HTTP_303_SEE_OTHER,
         )
     store.log_event("client_created", actor_of(request), f"{name} / {email}")
-    message = f"клиент {name} создан. Вход: {email}, пароль: {password} — покажите один раз"
+    message = f"клиент «{name[:80]}» создан"
+    secret = f"вход: {email} · пароль: {password}"
     # Пароль — в теле ответа, а не в адресе: иначе он остаётся в логах прокси.
-    return await render_admin(request, tab="clients", flash=message[:300])
+    return await render_admin(
+        request, tab="clients", flash=message[:300], secret_once=secret
+    )
 
 
 @app.post("/ui/admin/clients/{company_id}/requisites")
@@ -3304,8 +3312,11 @@ async def ui_admin_client_user(request: Request, company_id: str):
             status_code=status.HTTP_303_SEE_OTHER,
         )
     store.log_event("client_user_created", actor_of(request), email)
-    message = f"пользователь {email} создан, пароль: {password} — покажите один раз"
-    return await render_admin(request, tab="clients", flash=message[:300])
+    message = f"пользователь {email[:80]} создан"
+    secret = f"вход: {email} · пароль: {password}"
+    return await render_admin(
+        request, tab="clients", flash=message[:300], secret_once=secret
+    )
 
 
 @app.post("/ui/admin/clients/{company_id}/users/{user_id}/password")
@@ -3325,8 +3336,10 @@ async def ui_admin_client_user_password(request: Request, company_id: str, user_
     password = secrets.token_urlsafe(9)
     cabinet.set_password(user_id, password)
     store.log_event("client_password_reset", actor_of(request), user["email"])
-    message = f"новый пароль для {user['email']}: {password} — покажите один раз"
-    return await render_admin(request, tab="clients", flash=message[:300])
+    message = f"новый пароль для {user['email'][:80]}"
+    return await render_admin(
+        request, tab="clients", flash=message[:300], secret_once=f"пароль: {password}"
+    )
 
 
 @app.post("/ui/admin/clients/{company_id}/users/{user_id}/block")

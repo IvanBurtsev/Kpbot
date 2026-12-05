@@ -323,5 +323,102 @@ class AdminPanelTest(unittest.TestCase):
         self.assertEqual(response.headers["x-request-id"], "req-abc-123")
 
 
+    def test_client_password_is_shown_fully_with_long_name(self) -> None:
+        """B-096: пароль «покажите один раз» обрезался вместе с flash.
+
+        Длинное название компании уезжало в тот же `flash[:300]`, что и пароль:
+        админ создавал клиента с пустым паролем (сервис генерировал свой) и
+        получал обрезанную строку — войти клиенту было нечем.
+        """
+        import re as _re
+
+        token = csrf_from(self.client, "/ui/admin?tab=clients")
+        name = ("Длинное название филиала " * 12)[:199]
+        email = "long-name-client@test.local"
+        response = self.client.post(
+            "/ui/admin/clients",
+            data={"csrf_token": token, "name": name, "email": email,
+                  "role": "client_admin", "password": ""},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Покажите один раз", response.text)
+        match = _re.search(r"пароль: ([A-Za-z0-9_\-]+)", response.text)
+        self.assertIsNotNone(match, "пароль не показан целиком")
+        password = match.group(1)
+        self.assertGreaterEqual(len(password), 8)
+
+        cabinet = TestClient(app, follow_redirects=False)
+        login = cabinet.post("/cabinet/login", data={"email": email, "password": password})
+        self.assertEqual(login.status_code, 303, "показанный пароль не подходит")
+
+    def test_client_user_password_is_shown_fully_with_long_email(self) -> None:
+        import re as _re
+
+        from kpbot.cabinet_store import CabinetStore
+
+        company = CabinetStore(settings.db_path).create_company("Пароли", inn="", kpp="")
+        email = ("a" * 60) + "@" + ("b" * 50) + ".ru"
+        token = csrf_from(self.client, "/ui/admin?tab=clients")
+        response = self.client.post(
+            f"/ui/admin/clients/{company['id']}/users",
+            data={"csrf_token": token, "email": email, "role": "client_manager",
+                  "password": ""},
+        )
+        self.assertEqual(response.status_code, 200)
+        match = _re.search(r"пароль: ([A-Za-z0-9_\-]+)", response.text)
+        self.assertIsNotNone(match, "пароль сотрудника не показан целиком")
+
+        cabinet = TestClient(app, follow_redirects=False)
+        login = cabinet.post("/cabinet/login", data={"email": email, "password": match.group(1)})
+        self.assertEqual(login.status_code, 303)
+
+    def test_password_reset_is_shown_fully_with_long_email(self) -> None:
+        import re as _re
+
+        from kpbot.cabinet_store import CabinetStore
+
+        cabinet_store = CabinetStore(settings.db_path)
+        company = cabinet_store.create_company("Сброс", inn="", kpp="")
+        email = ("a" * 55) + "@" + ("c" * 55) + ".ru"
+        user = cabinet_store.create_user(
+            company["id"], email=email, password="old-pass-123", role="client_admin"
+        )
+        token = csrf_from(self.client, "/ui/admin?tab=clients")
+        response = self.client.post(
+            f"/ui/admin/clients/{company['id']}/users/{user['id']}/password",
+            data={"csrf_token": token},
+        )
+        self.assertEqual(response.status_code, 200)
+        match = _re.search(r"пароль: ([A-Za-z0-9_\-]+)", response.text)
+        self.assertIsNotNone(match, "новый пароль не показан целиком")
+
+        cabinet = TestClient(app, follow_redirects=False)
+        login = cabinet.post("/cabinet/login", data={"email": email, "password": match.group(1)})
+        self.assertEqual(login.status_code, 303)
+
+
+    def test_mobile_tabs_and_actions_meet_touch_minimum(self) -> None:
+        """B-097: на 390 вкладки были 40 px, кнопки в карточках — 38 px."""
+        css = self.client.get("/static/app.css").text
+        marker = "АДМИНКА НА ТЕЛЕФОНЕ"
+        self.assertIn(marker, css)
+        block = css[css.index(marker):]
+        self.assertIn(".tabs a", block)
+        self.assertIn(".admin-card .mini", block)
+        self.assertGreaterEqual(block.count("min-height: 44px"), 2)
+
+    def test_long_email_wraps_inside_card(self) -> None:
+        """B-098: длинная почта уезжала за край карточки и обрезалась."""
+        css = self.client.get("/static/app.css").text
+        self.assertIn("overflow-wrap: anywhere", css)
+        self.assertIn(".cards-table td", css)
+
+    def test_active_tab_is_scrolled_into_view(self) -> None:
+        """B-099: активная вкладка за правым краем — не видно, где ты."""
+        script = self.client.get("/static/app.js").text
+        self.assertIn('querySelector(".tabs")', script)
+        self.assertIn("scrollLeft", script)
+
+
 if __name__ == "__main__":
     unittest.main()

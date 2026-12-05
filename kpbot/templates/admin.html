@@ -1,13 +1,16 @@
 {% extends "base.html" %}
 {% block title %}Админка · kpbot{% endblock %}
 {% block content %}
-<section class="card">
+<section class="card admin-card">
   <h1>Админка</h1>
   <p class="muted small">Состояние сервиса, люди, обучение, журнал и реквизиты — в одном месте.</p>
 
   {% if flash %}<p class="ok">{{ flash }}</p>{% endif %}
   {% if warning %}<p class="warn">{{ warning }}</p>{% endif %}
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  {% if secret_once %}
+  <p class="ok"><b>Покажите один раз:</b> <code>{{ secret_once }}</code></p>
+  {% endif %}
 
   <nav class="tabs">
     <a href="/ui/admin?tab=state" {% if tab == "state" %}class="active"{% endif %}>Состояние</a>

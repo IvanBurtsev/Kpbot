@@ -176,27 +176,32 @@
 // загрузке (и после смены ширины/шрифта), по центру видимой части; у последнего
 // пункта прокрутка сама упирается в правый край.
 (function () {
-  var nav = document.querySelector(".nav");
-  if (!nav) return;
-  var active = nav.querySelector("a.active");
-  if (!active) return;
+  // Меню и вкладки админки на телефоне прокручиваются одинаково: активный
+  // пункт должен быть виден, иначе «Заказы ЛК» за правым краем выглядят как
+  // отсутствие выбранной вкладки.
+  var scrollers = [document.querySelector(".nav"), document.querySelector(".tabs")];
+  scrollers.forEach(function (box) {
+    if (!box) return;
+    var active = box.querySelector("a.active");
+    if (!active) return;
 
-  function reveal() {
-    // Меню влезло целиком — прокручивать нечего.
-    if (nav.scrollWidth <= nav.clientWidth + 1) return;
-    var navRect = nav.getBoundingClientRect();
-    var linkRect = active.getBoundingClientRect();
-    if (linkRect.left >= navRect.left && linkRect.right <= navRect.right) return;
-    var delta = linkRect.left - navRect.left - (nav.clientWidth - linkRect.width) / 2;
-    nav.scrollLeft = Math.max(0, nav.scrollLeft + delta);
-  }
+    function reveal() {
+      // Всё влезло целиком — прокручивать нечего.
+      if (box.scrollWidth <= box.clientWidth + 1) return;
+      var boxRect = box.getBoundingClientRect();
+      var linkRect = active.getBoundingClientRect();
+      if (linkRect.left >= boxRect.left && linkRect.right <= boxRect.right) return;
+      var delta = linkRect.left - boxRect.left - (box.clientWidth - linkRect.width) / 2;
+      box.scrollLeft = Math.max(0, box.scrollLeft + delta);
+    }
 
-  reveal();
-  // Шрифты могут догрузиться позже и изменить ширину пунктов.
-  if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(reveal).catch(function () {});
-  }
-  window.addEventListener("resize", reveal);
+    reveal();
+    // Шрифты могут догрузиться позже и изменить ширину пунктов.
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(reveal).catch(function () {});
+    }
+    window.addEventListener("resize", reveal);
+  });
 })();
 
 // Счётчик «пришло ещё N» для открытой вкладки «Заявки»: страница не

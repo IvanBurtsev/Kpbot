@@ -358,8 +358,8 @@ class AdminAndDocsTest(CabinetBase):
         })
         # пароль показывается в теле ответа, а не в адресе (чтобы не утёк в логи)
         self.assertEqual(response.status_code, 200)
-        self.assertIn("пароль:", response.text)
-        password = re.search(r"пароль: (\S+)", response.text).group(1)
+        self.assertIn("Покажите один раз", response.text)
+        password = re.search(r"пароль: ([A-Za-z0-9_\-]+)", response.text).group(1)
         fresh = TestClient(app, follow_redirects=False)
         login = fresh.post("/cabinet/login",
                            data={"email": f"new-{suffix}@test.ru", "password": password})
@@ -482,7 +482,7 @@ class AdminAndDocsTest(CabinetBase):
             data={"csrf_token": token},
         )
         self.assertEqual(response.status_code, 200)
-        found = re.search(r"новый пароль для [^:]+: (\S+)", response.text)
+        found = re.search(r"пароль: ([A-Za-z0-9_\-]+)", response.text)
         self.assertIsNotNone(found)
         new_password = found.group(1)
 
