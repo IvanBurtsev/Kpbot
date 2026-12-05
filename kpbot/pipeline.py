@@ -505,6 +505,13 @@ class Pipeline:
             line.matched_sku = item.sku
             line.matched_name = item.name
             line.match_score = 1.0
+            if line.qty is None or line.qty <= 0:
+                # Правило знает позицию, но не количество: строка «в прайсе» без
+                # числа выпадает из расчёта (price_quote её пропускает) и из
+                # очереди (её там больше нет) — то есть теряется молча.
+                line.status = LineStatus.INVALID
+                line.note = "выучено на правках, но количества в письме нет — укажите"
+                continue
             line.status = LineStatus.OK
             line.note = "выучено на правках"
         return lines

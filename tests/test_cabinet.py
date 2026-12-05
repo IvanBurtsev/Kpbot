@@ -105,6 +105,18 @@ class LoginTest(CabinetBase):
         self.assertIn("Кредитный лимит", admin_page.text)
 
 
+class CabinetHeaderTest(CabinetBase):
+    """«Выйти» в кабинете — вне прокручиваемого меню, как в интерфейсе поставщика."""
+
+    def test_logout_is_outside_scrolling_nav(self) -> None:
+        html = self.client.get("/cabinet/catalog").text
+        nav_start = html.index('<nav class="nav cabinet-nav">')
+        nav_end = html.index("</nav>", nav_start)
+        self.assertNotIn("/cabinet/logout", html[nav_start:nav_end])
+        self.assertIn('class="inline nav-exit"', html)
+        self.assertGreater(html.index('class="inline nav-exit"'), nav_end)
+
+
 class CatalogCartOrderTest(CabinetBase):
     def test_catalog_shows_personal_price_and_pack(self) -> None:
         page = self.client.get("/cabinet/catalog")

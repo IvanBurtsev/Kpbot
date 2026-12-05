@@ -757,6 +757,17 @@ async def ui_validation_error(request: Request, exc: RequestValidationError):
     )
     if not is_authenticated(request):
         return page("login.html", request, code=422, error="неверные данные запроса")
+    if request.url.path.startswith("/ui/review"):
+        # Ошибка разбора адреса в очереди: человек работал с ней, поэтому
+        # возвращаем туда с объяснением, а не на страницу «Заявки».
+        if request.method == "POST":
+            message = "номер строки должен быть числом — обновите страницу"
+        else:
+            message = "неверные параметры адреса — обновите страницу"
+        return RedirectResponse(
+            f"/ui/review?error={quote(message)}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
     if request.url.path == "/ui/upload":
         detail = "выберите файл .eml или .txt"
     else:
@@ -993,8 +1004,13 @@ def ui_inbox_count(
     return JSONResponse({"new": total})
 
 
+REVIEW_PAGE = 50
+
+
 @app.get("/ui/review", response_class=HTMLResponse)
-def ui_review(request: Request, status: str = "", flash: str = "", error: str = ""):
+def ui_review(
+    request: Request, status: str = "", offset: int = 0, flash: str = "", error: str = ""
+):
     """Очередь «не разобралось»: строки, которые не вошли в расчёт.
 
     Раньше сомнительные строки были видны только счётчиком в «Заявках»:
@@ -1004,10 +1020,23 @@ def ui_review(request: Request, status: str = "", flash: str = "", error: str = 
     if not is_authenticated(request):
         return login_redirect(request)
     status_filter = status.strip()[:30]
+    filter_error = ""
     if status_filter and status_filter not in REVIEW_STATUSES:
-        return RedirectResponse("/ui/review", status_code=303)
+        # Раньше такой адрес молча терял фильтр и сообщение об ошибке: человек
+        # видел «все строки» и не понимал, почему выбранный фильтр исчез.
+        filter_error = f"неизвестный фильтр «{status_filter}» — показаны все строки"
+        status_filter = ""
+    offset = max(0, min(offset, 100_000))
     scope = rfq_scope(request)
-    rows = store.review_lines(200, status=status_filter or None, assignee=scope)
+    counts = store.review_counts(assignee=scope)
+    total = counts[status_filter] if status_filter else counts["total"]
+    if total and offset >= total:
+        # Страница из старой ссылки после разбора очереди: показываем последнюю,
+        # а не пустоту с подписью «показаны первые 0 из 0».
+        offset = ((total - 1) // REVIEW_PAGE) * REVIEW_PAGE
+    rows = store.review_lines(
+        REVIEW_PAGE, status=status_filter or None, assignee=scope, offset=offset
+    )
     # Подсказки только для строк очереди: полный прайс в каждой строке раздул
     # бы страницу на тысячах позиций.
     index = pipeline.price_index()
@@ -1018,10 +1047,14 @@ def ui_review(request: Request, status: str = "", flash: str = "", error: str = 
         request,
         active_page="review",
         rows=rows,
-        counts=store.review_counts(assignee=scope),
+        counts=counts,
         status_filter=status_filter,
+        offset=offset,
+        total=total,
+        prev_offset=offset if offset > 0 else None,
+        next_offset=offset + len(rows) if offset + len(rows) < total else None,
         flash=flash[:200],
-        error=error[:300],
+        error=(error[:300] or filter_error),
     )
 
 
@@ -1041,28 +1074,75 @@ async def ui_review_remember(request: Request, rfq_id: str, idx: int):
         raise HTTPException(status_code=404, detail="заявка не найдена")
     if user is not None and not user.is_admin and rfq.get("assignee") not in (None, "", user.id):
         raise HTTPException(status_code=403, detail="заявка закреплена за другим менеджером")
+    # Очередь не показывает отправленные и отклонённые заявки, но старая
+    # вкладка могла сохранить форму: «Запомнить» по ней возвращало отклонённую
+    # заявку в работу, хотя строки уже зафиксированы решением человека.
+    if rfq["status"] in (RfqStatus.SENT.value, RfqStatus.REJECTED.value):
+        reason = "отправлена" if rfq["status"] == RfqStatus.SENT.value else "отклонена"
+        return _review_back(
+            back_status,
+            f"заявка уже {reason} — строки зафиксированы, откройте карточку",
+            error=True,
+        )
 
     _rfq, lines = lines_from_db(rfq_id)
     target = next((line for line in lines if line.idx == idx), None)
     if target is None:
-        return _review_back(back_status, "строка не найдена")
+        return _review_back(
+            back_status, "строка не найдена — обновите страницу", error=True
+        )
+    if target.status is LineStatus.OK:
+        # Строку уже разобрали (другая вкладка, другой менеджер): повторное
+        # «Запомнить» молча создавало новую версию КП и переучивало правило.
+        return _review_back(
+            back_status, "строка уже разобрана — обновите страницу", error=True
+        )
+    # idx — это номер по порядку, а не идентификатор: после удаления строки
+    # номера сдвигаются, и старая вкладка попадала в чужую строку. Сверяем
+    # текст, который был на экране, с тем, что лежит в базе.
+    shown_raw = str(form.get("raw_text", "")).strip()
+    if shown_raw and shown_raw != (target.raw_text or "").strip():
+        return _review_back(
+            back_status,
+            "список устарел: строка изменилась — обновите страницу",
+            error=True,
+        )
     item = resolve_price_item(str(form.get("sku", "")).strip())
     if item is None:
-        return _review_back(back_status, "выберите позицию из прайса — иначе запоминать нечего")
+        return _review_back(
+            back_status,
+            "выберите позицию из прайса — иначе запоминать нечего",
+            error=True,
+        )
+    # Единица — часть позиции: «5 м» по цене за штуку нельзя молча превращать
+    # в «5 шт» (ошибка в цене). Человек должен сделать это осознанно в карточке.
+    if (
+        target.unit
+        and item.unit
+        and target.unit.strip().casefold() != item.unit.strip().casefold()
+    ):
+        return _review_back(
+            back_status,
+            f"единица в письме «{target.unit}» не совпадает с прайсом «{item.unit}» — "
+            "откройте карточку и укажите количество в единицах прайса",
+            error=True,
+        )
 
     raw_qty = str(form.get("qty", "")).strip()
     if raw_qty:
         qty = parse_qty(raw_qty)
         error = qty_error(qty)
         if error:
-            return _review_back(back_status, error)
+            return _review_back(back_status, error, error=True)
         try:
             target.qty = quantity(qty)
         except ValidationError as exc:
-            return _review_back(back_status, str(exc))
+            return _review_back(back_status, str(exc), error=True)
     if target.qty is None or target.qty <= 0:
         return _review_back(
-            back_status, "укажите количество — без него строка не войдёт в расчёт"
+            back_status,
+            "укажите количество — без него строка не войдёт в расчёт",
+            error=True,
         )
 
     target.matched_sku = item.sku
@@ -1071,6 +1151,7 @@ async def ui_review_remember(request: Request, rfq_id: str, idx: int):
     target.match_score = 1.0
     target.status = LineStatus.OK
     target.note = ""
+    was_approved = rfq["status"] == RfqStatus.APPROVED.value
     try:
         await run_in_threadpool(
             pipeline.apply_edits,
@@ -1080,9 +1161,9 @@ async def ui_review_remember(request: Request, rfq_id: str, idx: int):
             note=f"очередь разбора: строка {idx} → {item.sku}",
         )
     except PermissionError as exc:
-        return _review_back(back_status, str(exc))
+        return _review_back(back_status, str(exc), error=True)
     except ValidationError as exc:
-        return _review_back(back_status, str(exc))
+        return _review_back(back_status, str(exc), error=True)
     except KeyError:
         raise HTTPException(status_code=404, detail="заявка не найдена") from None
 
@@ -1098,6 +1179,10 @@ async def ui_review_remember(request: Request, rfq_id: str, idx: int):
         message = "строка сохранена, правило запомнено — следующее письмо разберётся само"
     else:
         message = "строка сохранена; формулировка слишком короткая для правила"
+    if was_approved:
+        # Правка строк меняет снимок КП: отправлять его без нового одобрения
+        # нельзя, и человек должен узнать об этом сразу, а не на кнопке.
+        message += "; заявка возвращена в работу — КП нужно одобрить заново"
     return _review_back(back_status, message)
 
 
@@ -3490,9 +3575,17 @@ def back_to(rfq_id: str, message: str, *, to: str = "") -> RedirectResponse:
     return RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
 
 
-def _review_back(status_filter: str, message: str) -> RedirectResponse:
-    """Возврат в очередь разбора с сохранением выбранного фильтра."""
-    url = f"/ui/review?flash={quote(message)}"
+def _review_back(
+    status_filter: str, message: str, *, error: bool = False
+) -> RedirectResponse:
+    """Возврат в очередь разбора с сохранением выбранного фильтра.
+
+    error=True — красная плашка. Раньше все отказы («строка не найдена»,
+    «некорректное количество») шли в `flash`, а он рисуется зелёным: человек
+    читал отказ как подтверждение и уходил с мыслью, что строка разобрана.
+    """
+    key = "error" if error else "flash"
+    url = f"/ui/review?{key}={quote(message)}"
     if status_filter:
         url += f"&status={quote(status_filter)}"
     return RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)

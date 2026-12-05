@@ -4,13 +4,29 @@
 {% set labels = {"ambiguous": "похоже", "no_match": "не найдено", "invalid": "без количества"} %}
 {% set line_css = {"ambiguous": "s-human_review", "no_match": "s-rejected", "invalid": "s-rejected"} %}
 {% set status_filter = status_filter|default("") %}
+{# Переключатель страниц: и сверху, и снизу. На телефоне список длинный, и
+   «старее» в самом низу пришлось бы искать прокруткой. #}
+{% macro pager() %}
+{% if total > rows|length %}
+<p class="muted small pager">
+  {% if prev_offset is not none %}
+  <a class="button" href="/ui/review?offset={{ prev_offset }}{% if status_filter %}&amp;status={{ status_filter }}{% endif %}">← новее</a>
+  {% endif %}
+  <span>Показаны {{ offset + 1 }}–{{ offset + rows|length }} из {{ total }}</span>
+  {% if next_offset is not none %}
+  <a class="button" href="/ui/review?offset={{ next_offset }}{% if status_filter %}&amp;status={{ status_filter }}{% endif %}">старее →</a>
+  {% endif %}
+</p>
+{% endif %}
+{% endmacro %}
 <section class="card">
   <h1>Проверка разбора</h1>
   <p class="muted small">Строки, которые не вошли в расчёт. Выберите позицию прайса и количество,
-    нажмите «Запомнить» — следующее письмо с этой формулировкой разберётся само.
+    нажмите «Запомнить» — строка сразу войдёт в расчёт, КП пересчитается, а следующее
+    письмо с этой формулировкой разберётся само.
     Отправленные и отклонённые заявки не показываются: их строки уже зафиксированы.</p>
 
-  <div class="stats">
+  <div class="stats review-stats">
     <div class="stat">
       <div class="label">Похоже, нужно подтверждение</div>
       <div class="value">{{ counts.ambiguous }}</div>
@@ -32,7 +48,7 @@
   {% if flash %}<p class="ok">{{ flash }}</p>{% endif %}
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
 
-  <p class="row filters">
+  <p class="row filters review-filters">
     <a class="button{% if not status_filter %} primary{% endif %}" href="/ui/review">все ({{ counts.total }})</a>
     <a class="button{% if status_filter == 'ambiguous' %} primary{% endif %}"
        href="/ui/review?status=ambiguous">похоже ({{ counts.ambiguous }})</a>
@@ -45,6 +61,7 @@
 
 <section class="card">
   {% if rows %}
+  {{ pager() }}
   <table class="cards-table">
     <thead>
       <tr>
@@ -70,12 +87,17 @@
         <td data-label="Кол-во" class="num">{{ (r.qty|qty) if r.qty else "—" }}</td>
         <td data-label="Ед.">{{ r.unit or "—" }}</td>
         <td data-label="Статус">
-          <span class="badge {{ line_css.get(r.status, '') }}">{{ labels.get(r.status, r.status) }}</span>
+          {# «invalid» — это и «нет количества», и «не распознана единица»:
+             подпись берём из примечания, чтобы бейдж не врал. #}
+          <span class="badge {{ line_css.get(r.status, '') }}">{% if r.status == "invalid" and "единиц" in (r.note or "") %}единица{% else %}{{ labels.get(r.status, r.status) }}{% endif %}</span>
         </td>
         <td data-label="Позиция и действие">
           <form method="post" action="/ui/review/{{ r.rfq_id }}/{{ r.idx }}/remember" class="line-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="status" value="{{ status_filter }}">
+            {# Текст строки, который человек видит на экране: сервер сверит его
+               с базой и не даст «Запомнить» строку, которая уже сдвинулась. #}
+            <input type="hidden" name="raw_text" value="{{ r.raw_text }}">
             <input type="text" name="sku" value="{{ r.matched_sku or '' }}"
                    list="review-sku-{{ loop.index }}" data-sku-search
                    placeholder="артикул или название" size="22" title="позиция прайса">
@@ -97,9 +119,7 @@
       {% endfor %}
     </tbody>
   </table>
-  {% if counts.total > rows|length %}
-  <p class="muted small">Показаны первые {{ rows|length }} из {{ counts.total }} — сузьте фильтр по статусу.</p>
-  {% endif %}
+  {{ pager() }}
   {% else %}
   <p class="empty">Очередь пуста — все строки разобраны.</p>
   {% endif %}

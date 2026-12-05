@@ -106,6 +106,22 @@ code, pre, .letter {
   touch-action: pan-y;
 }
 
+/* Меню и выход в одной строке. На широком экране это те же пункты, что были;
+   на узком — меню прокручивается, а «Выйти» остаётся на месте. */
+.nav-wrap {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.nav-exit {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin: 0;
+}
+
 .nav a {
   color: var(--ink-soft);
   font-weight: 500;
@@ -1711,8 +1727,10 @@ code { overflow-wrap: anywhere; }
 @media (max-width: 768px) {
   /* Бренд и меню: на телефоне подпись убираем, ссылки чуть меньше */
   .brand span.muted { display: none; }
-  .nav { gap: 8px; font-size: 13px; }
-  .nav a { font-size: 13px; }
+  /* 14 px, а не 13: на телефоне это основной способ перейти в раздел,
+     мельче читать неудобно, а место освобождает прокрутка. */
+  .nav { gap: 8px; font-size: 14px; }
+  .nav a { font-size: 14px; }
 
   /* Подпись колонки — над значением. Иначе бейджи и кнопки становятся
      grid-элементами, растягиваются на всю ширину и «вылезают» из строки. */
@@ -1728,16 +1746,36 @@ code { overflow-wrap: anywhere; }
 }
 
 @media (max-width: 768px) {
+  .nav-wrap {
+    width: 100%;
+    gap: 8px;
+    min-width: 0;
+  }
   /* Меню — одна прокручиваемая строка: ничего не обрезается справа */
   .nav {
+    flex: 1 1 auto;
+    min-width: 0;
     flex-wrap: nowrap;
     overflow-x: auto;
-    width: 100%;
     padding-bottom: 4px;
     scrollbar-width: none;
   }
   .nav::-webkit-scrollbar { display: none; }
   .nav > * { flex: 0 0 auto; }
+
+  /* «Выйти» вне прокрутки: виден при любом числе разделов и любом шрифте.
+     Полоска слева отделяет его от уезжающих пунктов меню, поэтому понятно,
+     что дальше — продолжение списка, а не ещё одна кнопка. */
+  .nav-exit {
+    align-self: stretch;
+    padding-left: 8px;
+    border-left: 1px solid var(--line);
+  }
+  .nav-exit button {
+    font-size: 14px;
+    padding: 4px 0;
+    white-space: nowrap;
+  }
 
   /* B-072: справа за краем остались пункты — мягкое затемнение края говорит
      об этом до того, как человек догадается свайпнуть. Класс ставит app.js и
@@ -1840,4 +1878,21 @@ code { overflow-wrap: anywhere; }
   .cards-table .line-form input[name="sku"] { width: 130px; }
   .cards-table .line-form input[name="qty"] { width: 66px; }
   .cards-table .line-form .form-actions { gap: 6px; }
+}
+
+/* ========== «ПРОВЕРКА РАЗБОРА» НА ТЕЛЕФОНЕ (05.12.2026) ========== */
+
+@media (max-width: 768px) {
+  /* Четыре карточки счётчиков и четыре фильтра — сеткой 2×2: колонкой они
+     занимали почти весь первый экран, и до списка строк человек не доходил. */
+  .review-stats { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .review-stats .stat { padding: 10px 12px; }
+  .review-stats .stat .label { font-size: 10px; }
+  .review-stats .stat .value { font-size: 18px; margin-top: 4px; }
+
+  .review-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .review-filters .button { text-align: center; padding: 8px 6px; }
+
+  /* Переключатель страниц переносится, а не выдавливает «старее» за экран. */
+  .pager { flex-wrap: wrap; row-gap: 6px; }
 }

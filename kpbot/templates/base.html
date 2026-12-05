@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
@@ -7,30 +7,35 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/static/favicon.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
   <link rel="apple-touch-icon" href="/static/favicon.png">
-  <link rel="stylesheet" href="/static/app.css?v=20261203c">
+  <link rel="stylesheet" href="/static/app.css?v=20261205a">
 </head>
 <body>
 <header class="topbar">
   <a class="brand" href="/ui">kpbot <span class="muted">· заявка → КП</span></a>
   {% if authenticated %}
-  <nav class="nav">
-    <a href="/ui"{% if active_page == "inbox" %} class="active"{% endif %}>Заявки</a>
-    <a href="/ui/review"{% if active_page == "review" %} class="active"{% endif %}>Проверка</a>
-    <a href="/ui/prices"{% if active_page == "prices" %} class="active"{% endif %}>Прайс</a>
-    {% if is_owner %}
-    <a href="/ui/ops"{% if active_page == "ops" %} class="active"{% endif %}>Клиенты</a>
-    {% endif %}
-    {% if can_admin %}
-    <a href="/ui/setup"{% if active_page == "setup" %} class="active"{% endif %}>Подключение</a>
-    <a href="/ui/admin"{% if active_page == "admin" %} class="active"{% endif %}>Админка</a>
-    {% endif %}
-    {% if tenant_name %}<span class="badge">{{ tenant_name }}</span>{% endif %}
-    <span class="muted small">{{ price_count }} позиций</span>
-    <form method="post" action="/ui/logout" class="inline">
+  {# Меню прокручивается по горизонтали, «Выйти» стоит вне прокрутки: иначе
+     последний пункт уезжает за правый край (на 390 px шестой раздел уже не
+     влезал), и выход виден только после свайпа. #}
+  <div class="nav-wrap">
+    <nav class="nav">
+      <a href="/ui"{% if active_page == "inbox" %} class="active"{% endif %}>Заявки</a>
+      <a href="/ui/review"{% if active_page == "review" %} class="active"{% endif %}>Проверка</a>
+      <a href="/ui/prices"{% if active_page == "prices" %} class="active"{% endif %}>Прайс</a>
+      {% if is_owner %}
+      <a href="/ui/ops"{% if active_page == "ops" %} class="active"{% endif %}>Клиенты</a>
+      {% endif %}
+      {% if can_admin %}
+      <a href="/ui/setup"{% if active_page == "setup" %} class="active"{% endif %}>Подключение</a>
+      <a href="/ui/admin"{% if active_page == "admin" %} class="active"{% endif %}>Админка</a>
+      {% endif %}
+      {% if tenant_name %}<span class="badge">{{ tenant_name }}</span>{% endif %}
+      <span class="muted small">{{ price_count }} позиций</span>
+    </nav>
+    <form method="post" action="/ui/logout" class="inline nav-exit">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button class="link" type="submit">Выйти</button>
+      <button class="link" type="submit" title="Выйти из аккаунта">Выйти</button>
     </form>
-  </nav>
+  </div>
   {% endif %}
 </header>
 {% if authenticated and tenant_name and is_owner %}
@@ -49,6 +54,6 @@
 <main class="wrap">
   {% block content %}{% endblock %}
 </main>
-<script src="/static/app.js?v=20261203c" defer></script>
+<script src="/static/app.js?v=20261205a" defer></script>
 </body>
 </html>

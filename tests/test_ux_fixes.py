@@ -69,6 +69,40 @@ class UxFixesTest(unittest.TestCase):
         self.assertIn('document.querySelector(".nav")', script)
 
 
+class HeaderLogoutTest(unittest.TestCase):
+    """«Выйти» не уезжает вместе с прокручиваемым меню.
+
+    На 390 px шесть разделов шире экрана, и кнопка выхода оказывалась за правым
+    краем: её видели только после свайпа (а при увеличенном шрифте — никогда).
+    Теперь меню прокручивается отдельно, выход стоит вне прокрутки.
+    """
+
+    def setUp(self) -> None:
+        self.client = TestClient(app, follow_redirects=False)
+        self.client.post("/ui/login", data={"password": settings.ui_password})
+
+    def test_logout_is_outside_the_scrolling_nav(self) -> None:
+        html = self.client.get("/ui").text
+        nav_start = html.index('<nav class="nav">')
+        nav_end = html.index("</nav>", nav_start)
+        nav_html = html[nav_start:nav_end]
+        self.assertNotIn("/ui/logout", nav_html, "кнопка выхода снова внутри прокрутки")
+        self.assertIn('class="inline nav-exit"', html)
+        wrap_start = html.index('<div class="nav-wrap">')
+        self.assertLess(wrap_start, nav_start)
+        self.assertGreater(html.index('class="inline nav-exit"'), nav_end)
+
+    def test_mobile_css_scrolls_menu_but_pins_exit(self) -> None:
+        css = self.client.get("/static/app.css").text
+        # Мобильное меню прокручивается и умеет сжиматься в строке с выходом.
+        self.assertIn(".nav-wrap {", css)
+        self.assertIn(".nav-exit {", css)
+        mobile = css[css.index("@media (max-width: 768px)") :]
+        self.assertIn(".nav-exit", mobile)
+        self.assertIn("flex: 1 1 auto", mobile)
+        self.assertIn("min-width: 0", mobile)
+
+
 class OneCFromUiTest(unittest.TestCase):
     class FakeClient:
         def prices(self):
