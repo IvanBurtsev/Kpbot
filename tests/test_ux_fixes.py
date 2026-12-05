@@ -2,6 +2,7 @@
 
 import support  # общий стенд: изолированные данные, сеть запрещена
 
+import re
 import unittest
 from unittest.mock import patch
 
@@ -114,6 +115,52 @@ class HeaderLogoutTest(unittest.TestCase):
         self.assertIn(".nav-exit", mobile)
         self.assertIn("flex: 1 1 auto", mobile)
         self.assertIn("min-width: 0", mobile)
+
+
+class HeaderActiveSectionTest(unittest.TestCase):
+    """B-084: в шапке видно, в каком разделе находишься.
+
+    На 390 px меню прокручивается, а «Админка» — последний пункт: страница
+    «Админка» открывалась, но подсвеченный пункт стоял за правым краем, и
+    человек не видел, где он находится (замечание владельца 05.12).
+    """
+
+    def setUp(self) -> None:
+        self.client = TestClient(app, follow_redirects=False)
+        self.client.post("/ui/login", data={"password": settings.ui_password})
+
+    def _nav(self, path: str) -> str:
+        html = self.client.get(path).text
+        start = html.index('<nav class="nav">')
+        return html[start : html.index("</nav>", start)]
+
+    def test_every_top_page_marks_exactly_its_own_section(self) -> None:
+        for path in ("/ui", "/ui/review", "/ui/prices", "/ui/admin"):
+            nav = self._nav(path)
+            self.assertEqual(nav.count('class="active"'), 1, path)
+            self.assertIn(f'<a href="{path}" class="active">', nav, path)
+
+    def test_last_section_is_the_active_one_on_admin_page(self) -> None:
+        """Именно этот случай уезжал за край: активный пункт — последний."""
+        nav = self._nav("/ui/admin")
+        links = re.findall(r'<a href="([^"]+)"', nav)
+        self.assertEqual(links[-1], "/ui/admin")
+        self.assertIn('<a href="/ui/admin" class="active">', nav)
+
+    def test_script_scrolls_menu_to_the_active_item(self) -> None:
+        script = self.client.get("/static/app.js").text
+        self.assertIn('querySelector("a.active")', script)
+        self.assertIn("getBoundingClientRect", script)
+        self.assertIn("nav.scrollLeft", script)
+        self.assertIn('addEventListener("resize"', script)
+
+    def test_scrolled_menu_fades_the_left_edge_too(self) -> None:
+        """Когда меню прокручено к «Админке», слева тоже есть разделы."""
+        script = self.client.get("/static/app.js").text
+        css = self.client.get("/static/app.css").text
+        self.assertIn("can-scroll-left", script)
+        self.assertIn(".nav.can-scroll-left", css)
+        self.assertIn(".nav.can-scroll.can-scroll-left", css)
 
 
 class OneCFromUiTest(unittest.TestCase):

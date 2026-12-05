@@ -1786,6 +1786,18 @@ code { overflow-wrap: anywhere; }
     mask-image: linear-gradient(to right, #000 calc(100% - 34px), transparent 100%);
   }
 
+  /* Активный пункт прокручен в видимую часть (B-084): слева остаются разделы.
+     Гасим левый край тем же приёмом, чтобы обрез не выглядел обрывом слова. */
+  .nav.can-scroll-left {
+    -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 34px), transparent 100%);
+    mask-image: linear-gradient(to left, #000 calc(100% - 34px), transparent 100%);
+  }
+
+  .nav.can-scroll.can-scroll-left {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 34px, #000 calc(100% - 34px), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, #000 34px, #000 calc(100% - 34px), transparent 100%);
+  }
+
   /* Очередь на телефоне: главное в карточке, остальное — внутри заявки */
   .inbox-table td[data-label="Получено"],
   .inbox-table td[data-label="Исполнитель"],

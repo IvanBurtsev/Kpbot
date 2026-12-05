@@ -158,11 +158,45 @@
   function update() {
     var more = nav.scrollWidth > nav.clientWidth + 1;
     var atEnd = nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 2;
+    var atStart = nav.scrollLeft <= 1;
     nav.classList.toggle("can-scroll", more && !atEnd);
+    // После прокрутки к активному пункту (B-084) слева остаются разделы:
+    // гасим и левый край, чтобы обрез читался как продолжение, а не как «ерка».
+    nav.classList.toggle("can-scroll-left", more && !atStart);
   }
   nav.addEventListener("scroll", update, { passive: true });
   window.addEventListener("resize", update);
   update();
+})();
+
+// Текущий раздел должен быть виден в шапке. Меню на телефоне прокручивается, и
+// последние пункты («Подключение», «Админка») остаются за правым краем: на
+// странице «Админка» не подсвечен ни один пункт, и человек не видит, где он, и
+// не находит раздел (B-084). Прокручиваем меню к активному пункту один раз при
+// загрузке (и после смены ширины/шрифта), по центру видимой части; у последнего
+// пункта прокрутка сама упирается в правый край.
+(function () {
+  var nav = document.querySelector(".nav");
+  if (!nav) return;
+  var active = nav.querySelector("a.active");
+  if (!active) return;
+
+  function reveal() {
+    // Меню влезло целиком — прокручивать нечего.
+    if (nav.scrollWidth <= nav.clientWidth + 1) return;
+    var navRect = nav.getBoundingClientRect();
+    var linkRect = active.getBoundingClientRect();
+    if (linkRect.left >= navRect.left && linkRect.right <= navRect.right) return;
+    var delta = linkRect.left - navRect.left - (nav.clientWidth - linkRect.width) / 2;
+    nav.scrollLeft = Math.max(0, nav.scrollLeft + delta);
+  }
+
+  reveal();
+  // Шрифты могут догрузиться позже и изменить ширину пунктов.
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(reveal).catch(function () {});
+  }
+  window.addEventListener("resize", reveal);
 })();
 
 // Счётчик «пришло ещё N» для открытой вкладки «Заявки»: страница не
