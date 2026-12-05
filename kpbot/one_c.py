@@ -483,6 +483,42 @@ class OneCClient:
                 return _text(_exact(record, "ref_key"))
         return ""
 
+    def _resolve_ref(self, entity: str, configured: str, label: str) -> str:
+        """Ссылка из настроек, если она есть в базе; иначе первая и предупреждение.
+
+        Конфиг переносят между базами (тестовая 1С → боевая): GUID организации
+        или склада от старой базы в новой не существует, и счёт падал ссылкой,
+        которую человек не мог объяснить. Пустое значение работает как раньше —
+        берём первый элемент справочника.
+        """
+        configured = (configured or "").strip()
+        if not configured:
+            return self._first(entity)
+        try:
+            payload = self._json(
+                f"/{entity}", {"$format": "json", "$top": 1000, "$select": "Ref_Key"}
+            )
+        except OneCError:
+            # Справочник не читается (нет прав/сущности) — не меняем поведение.
+            return configured
+        keys = {
+            _text(_exact(item, "ref_key"))
+            for item in payload.get("value") or []
+            if isinstance(item, dict)
+        }
+        if configured in keys:
+            return configured
+        fallback = self._first(entity)
+        if fallback:
+            log.warning(
+                "%s из настроек (%s) в базе не найдена — беру первый из справочника: %s",
+                label,
+                configured,
+                fallback,
+            )
+            return fallback
+        return configured
+
     # ---------- остатки по документам (когда регистр не опубликован) ----------
 
     def _json(self, path: str, params: dict | None = None) -> dict:
@@ -865,9 +901,15 @@ class OneCClient:
         if not counterparty:
             raise OneCError("не передан контрагент: без него 1С счёт не запишет")
 
-        organization = organization or self.organization or self._first("Catalog_Организации")
-        warehouse = warehouse or self.warehouse or self._first("Catalog_Склады")
-        currency = currency or self.currency or self._first("Catalog_Валюты")
+        organization = self._resolve_ref(
+            "Catalog_Организации", organization or self.organization, "организация"
+        )
+        warehouse = self._resolve_ref(
+            "Catalog_Склады", warehouse or self.warehouse, "склад"
+        )
+        currency = self._resolve_ref(
+            "Catalog_Валюты", currency or self.currency, "валюта"
+        )
         if not organization:
             raise OneCError("в базе 1С нет организации — заполните её и повторите")
 

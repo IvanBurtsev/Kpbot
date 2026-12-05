@@ -265,15 +265,17 @@ class OneCDocumentMathTest(unittest.TestCase):
         self.assertEqual(Decimal(str(captured["patch"]["СуммаДокумента"])), quote.total)
 
     def test_invoice_uses_configured_organization(self) -> None:
+        # Ссылка из настроек используется, пока она есть в базе; устаревшую
+        # (из другой базы) заменяет первая — см. test_one_c…falls_back_to_first.
         captured: dict = {}
-        client = self._client(captured, organization="O-CONFIG")
+        client = self._client(captured, organization="O1")
         client.create_invoice(
             counterparty="C",
             lines=[("A", "1", "100")],
             vat_rate=Decimal("0.22"),
             line_vats=[Decimal("22.00")],
         )
-        self.assertEqual(captured["header"]["Организация_Key"], "O-CONFIG")
+        self.assertEqual(captured["header"]["Организация_Key"], "O1")
 
     def test_invoice_net_prices(self) -> None:
         self._check(inclusive=False)

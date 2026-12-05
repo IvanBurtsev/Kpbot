@@ -42,11 +42,14 @@ BALANCE = {
 }
 
 
-def client_with(handler) -> OneCClient:
+def client_with(handler, *, organization: str = "", warehouse: str = "") -> OneCClient:
     """Клиент с подменённым транспортом: реальный код, поддельная сеть."""
     transport = httpx.MockTransport(handler)
     http = httpx.Client(transport=transport, timeout=5)
-    return OneCClient("https://1c.example/base", "user", "pass", http=http)
+    return OneCClient(
+        "https://1c.example/base", "user", "pass", http=http,
+        organization=organization, warehouse=warehouse,
+    )
 
 
 class BalanceParsingTest(unittest.TestCase):
@@ -471,6 +474,35 @@ class InvoiceCreationTest(unittest.TestCase):
             )
         self.assertIn("ПередЗаписью", str(ctx.exception))
         self.assertIn("500", str(ctx.exception))
+
+    def test_stale_organization_from_config_falls_back_to_first(self) -> None:
+        """Ссылка организации из старой базы не должна ронять счёт.
+
+        Конфиг переносят с тестовой 1С на боевую: GUID там другой, и OData
+        отвечал ошибкой «ссылка не найдена» уже в момент записи документа.
+        """
+        capture: dict = {}
+        client = client_with(self._handler(capture), organization="org-from-old-base")
+        with self.assertLogs("kpbot.one_c", level="WARNING") as logs:
+            result = client.create_invoice(
+                counterparty="cp-1", lines=[("KR-001", "1", "100")]
+            )
+        self.assertEqual(result, "inv-1")
+        self.assertEqual(capture["header"]["Организация_Key"], "org-1")
+        self.assertIn("не найдена", " ".join(logs.output))
+
+    def test_configured_organization_is_used_when_it_exists(self) -> None:
+        capture: dict = {}
+        client_with(self._handler(capture), organization="org-1").create_invoice(
+            counterparty="cp-1", lines=[("KR-001", "1", "100")]
+        )
+        self.assertEqual(capture["header"]["Организация_Key"], "org-1")
+
+    def test_stale_warehouse_from_config_falls_back_to_first(self) -> None:
+        capture: dict = {}
+        client = client_with(self._handler(capture), warehouse="w-from-old-base")
+        client.create_invoice(counterparty="cp-1", lines=[("KR-001", "1", "100")])
+        self.assertEqual(capture["header"]["Склад_Key"], "w-1")
 
     def test_counterparty_is_required(self) -> None:
         with self.assertRaises(OneCError) as ctx:
