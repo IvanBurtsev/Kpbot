@@ -60,7 +60,7 @@ from .pipeline import (
     tenant_out_dir,
 )
 from .pricelist import load_price_items_report, load_stock_items, merge_prices, warehouse_label
-from .render import DEMO_NOTE, demo_company, render_template, rub
+from .render import DEMO_NAMES, DEMO_NOTE, demo_company, render_template, rub
 from .report import build_pilot_report
 from .security import (
     CSRF_FIELD,
@@ -1519,6 +1519,10 @@ async def apply_company_form(form) -> str:
         warnings.append(
             "поля длиннее 500 символов сохранены обрезанными: " + ", ".join(cut)
         )
+    # Название режется до 200 знаков (столько помещается в шапку КП). Раньше
+    # обрезка была молчаливой: «сохранено», а в документе половина названия.
+    if "name" in form and len(str(form.get("name", "")).strip()) > 200:
+        warnings.append("название компании длиннее 200 символов — сохранено обрезанным")
 
     # Расчёт клиента: ставка, режим цен и доставка. Пишем только если поля пришли —
     # мастер подключения эти поля не отправляет и не должен сбрасывать настройки.
@@ -1942,12 +1946,21 @@ def setup_state() -> dict:
     mail = mail_state()
     # Реквизиты могут быть заданы в .env: мастер показывает их в полях, значит
     # и готовность должна считать их заполненными, а не только сохранённые в БД.
-    company_ready = bool((company.get("name") or "").strip())
+    # Но «ООО «Ромашка»» — не готовность: документы с ней помечаются «ДЕМО», и
+    # мастер не должен писать «всё пройдено» (B-092). Готовность шага — по
+    # названию (оно уходит в шапку КП); пустой ИНН не блокирует шаг, но
+    # предупреждение о «ДЕМО» остаётся.
+    name = (company.get("name") or "").strip()
+    company_demo = demo_company(company)
+    company_ready = bool(name) and name.casefold() not in DEMO_NAMES
     # «Готово» нельзя писать, когда последняя проверка почты провалилась: именно
     # так страница говорила «все три шага пройдены» при «Invalid login or password».
+    # Требовать саму проверку нельзя: контракт (и тест) — готовность по обоим
+    # настроенным каналам; вручную проверка остаётся рекомендацией в шаге 3.
     check_failed = mail.get("check_imap") == "fail" or mail.get("check_smtp") == "fail"
     return {
         "company_ready": company_ready,
+        "company_demo": company_demo,
         "price_count": price,
         "done": company_ready and price > 0 and mail["mail_ready"] and not check_failed,
         "check_failed": check_failed,

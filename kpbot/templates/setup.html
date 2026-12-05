@@ -44,6 +44,16 @@
 <section class="card">
   <h2>Шаг 1. Реквизиты компании</h2>
   <p class="muted small">Попадут в шапку КП и подпись письма. Без них КП уходит от «Ромашки».</p>
+  {% if state.company_demo %}
+  <p class="warn small">
+    {% if state.company_ready %}
+    Название заполнено, но ИНН пуст: документы пока помечаются «ДЕМО». Впишите ИНН — плашка снимется.
+    {% else %}
+    Сейчас реквизиты демонстрационные («{{ state.company.name }}», ИНН-заглушка):
+    КП, счёт и письмо помечаются «ДЕМО». Заполните настоящие данные — и шаг 1 станет зелёным.
+    {% endif %}
+  </p>
+  {% endif %}
   <form method="post" action="/ui/setup/company" enctype="multipart/form-data" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Название компании

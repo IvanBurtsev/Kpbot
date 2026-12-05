@@ -95,6 +95,35 @@ class SetupWizardTest(unittest.TestCase):
         manager.post("/ui/login", data={"email": "mgr-setup@test.ru", "password": "managerpass"})
         self.assertEqual(manager.get("/ui/setup").status_code, 403)
 
+    def test_demo_company_is_not_ready(self) -> None:
+        """B-092: «ООО «Ромашка»» — не готовность: документы с ней помечены «ДЕМО»."""
+        page = self.client.get("/ui/setup").text
+        self.assertIn("не заполнено", page)
+        self.assertIn("демонстрационные", page)
+        self.assertNotIn("Готово — можно принимать", page)
+
+    def test_long_company_name_is_reported(self) -> None:
+        """B-094: обрезка названия до 200 знаков не должна быть молчаливой."""
+        from urllib.parse import unquote
+
+        token = csrf(self.client)
+        response = self.client.post(
+            "/ui/setup/company", data={"csrf_token": token, "name": "Я" * 300}
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("длиннее 200", unquote(response.headers["location"]))
+        self.assertEqual(len(store.get_settings().get("company_name", "")), 200)
+
+    def test_real_name_without_inn_warns_about_demo(self) -> None:
+        """Название закрывает шаг 1, но пустой ИНН всё ещё печатает «ДЕМО»."""
+        token = csrf(self.client)
+        self.client.post(
+            "/ui/setup/company", data={"csrf_token": token, "name": "ООО «Пилот»"}
+        )
+        page = self.client.get("/ui/setup").text
+        self.assertIn('<span class="badge s-ok">готово</span>', page)
+        self.assertIn("ИНН пуст", page)
+
 
 if __name__ == "__main__":
     unittest.main()
