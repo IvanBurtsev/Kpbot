@@ -289,7 +289,7 @@ class PricesPageTest(unittest.TestCase):
         finally:
             store.replace_stock([])
         self.assertLess(
-            page.index('class="cards-table price-table"'), page.index("<h3>Остатки</h3>")
+            page.index('class="cards-table price-table"'), page.index('class="stock-block"')
         )
 
     def test_mobile_hides_per_row_stock_updated(self) -> None:
@@ -298,6 +298,23 @@ class PricesPageTest(unittest.TestCase):
         marker = '.stock-table td[data-label="Обновлено"]'
         self.assertIn(marker, css)
         self.assertIn("display: none", css[css.index(marker):][:160])
+
+    def test_stock_block_is_collapsed_by_default(self) -> None:
+        """B-091: карточки остатков похожи на прайс — блок свёрнут в «Остатки: N»."""
+        page = self.client.get("/ui/prices").text
+        self.assertIn('<details class="stock-block">', page)
+        self.assertNotIn('<details class="stock-block" open', page)
+        summary = page.split('<details class="stock-block">', 1)[1][:200]
+        self.assertIn("Остатки", summary)
+
+    def test_search_hides_stock_and_explains_empty_result(self) -> None:
+        """B-091: при поиске остатки не показываются, а пустой результат назван."""
+        page = self.client.get("/ui/prices", params={"q": "пшшм"}).text
+        self.assertNotIn('class="cards-table stock-table"', page)
+        self.assertIn("ничего не найдено по запросу «пшшм»", page)
+        self.assertIn('href="/ui/prices">сбросить', page)
+        # Пустая карточка от скрытого блока остатков тоже не должна оставаться.
+        self.assertEqual(page.count('<section class="card">'), 2)
 
 
 class PricesFeedbackTest(unittest.TestCase):

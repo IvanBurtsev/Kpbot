@@ -1289,6 +1289,19 @@ details.resend[open] > summary { margin-bottom: 8px; }
   font-variant-numeric: tabular-nums;
 }
 
+/* «Остатки» — свёрнутый блок: карточки остатков того же вида, что и прайс, и
+   при поиске их принимали за результат (B-091). */
+.stock-block > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 16px;
+  padding: 4px 0;
+}
+
+.stock-block[open] > summary {
+  margin-bottom: 10px;
+}
+
 /* ========== МОБИЛЬНЫЕ: 768px ========== */
 
 @media (max-width: 768px) {
