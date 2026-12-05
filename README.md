@@ -4,7 +4,9 @@
 1С → счёт/УПД/акт → документ в 1С**, плюс кабинет покупателя.
 
 Версия **0.2.1**, состояние — рабочий пилот на сервере, не публичный SaaS.
-863 теста, прод-матрица 148 ячеек / 0 провалов, `doctor` 0/0 на проде.
+**945 тестов**, `doctor` 0/0 на проде, пентест 28 PASS / 0 FAIL. Три страницы
+интерфейса приняты владельцем («Вход», «Заявки», «Карточка заявки»),
+«Проверка разбора» — на приёмке; аудит идёт по одной странице.
 
 **Лендинг:** https://debtcrm.duckdns.org:8443/promo/ · PDF для письма —
 `presentation/kpbot-one-pager.pdf`. Аналитика: Яндекс.Метрика № 114830467
@@ -18,6 +20,7 @@
 - Продажи: рынок, демо, пилот — [docs/SALES.md](docs/SALES.md)
 - 152-ФЗ: шаблоны документов — [docs/LEGAL.md](docs/LEGAL.md)
 - История проверок и решений — [docs/HISTORY.md](docs/HISTORY.md)
+- **Отчёт о проекте и росте** — [docs/REPORT_2026-12-05.md](docs/REPORT_2026-12-05.md)
 - Реестр дефектов — [docs/BUGS.md](docs/BUGS.md)
 - Постраничный аудит интерфейса — [docs/PAGE_AUDIT.md](docs/PAGE_AUDIT.md)
 - ТЗ следующему агенту — [docs/HANDOVER_AI.md](docs/HANDOVER_AI.md)
@@ -25,6 +28,7 @@
 - Замер разбора на корпусе — [docs/CORPUS_2026-12-01.md](docs/CORPUS_2026-12-01.md)
 - Исторические аудиты и пентесты — [docs/archive/](docs/archive/)
 - Презентация и скриншоты — [presentation/README.md](presentation/README.md)
+- Скриншоты для портфолио (hh.ru) — [presentation/portfolio/README.md](presentation/portfolio/README.md)
 
 ## Быстрый старт
 
@@ -45,8 +49,9 @@ python -m kpbot.cli serve         # интерфейс на http://127.0.0.1:800
 ## Проверки
 
 ```bash
-python -m unittest discover -s tests    # 863 теста
+python -m unittest discover -s tests    # 945 тестов
 python scripts/check_docs_links.py      # ссылки в документации
+python scripts/check_bugs_tests.py      # ссылки BUGS → тесты
 python scripts/doctor.py                # окружение и настройки
 python scripts/smoke.py --url http://127.0.0.1:8100   # 8 быстрых проверок
 ```
