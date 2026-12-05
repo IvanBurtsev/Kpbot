@@ -10,7 +10,10 @@
 3. **Один коммит — одна логическая правка.** Сообщение отвечает «что было не
    так», а не «что сделано».
 4. **Перед коммитом:** `python -m unittest discover -s tests`,
-   `python -m ruff check kpbot tests scripts`, `python scripts/check_docs_links.py`.
+   `python -m ruff check kpbot tests scripts`, `python scripts/check_docs_links.py`,
+   `python scripts/check_bugs_tests.py` (каждая ссылка BUGS → тест существует).
+   Закрываешь дефект — добавь на него тест: запись без теста считается
+   незакрытой, старые записи B-002…B-046 — исключение (доказаны прогоном).
 5. **Деплой:** `git push origin main` → на сервере `KPBOT_DIR=/opt/kpbot
    bash scripts/deploy.sh` → `doctor`, `healthz`. Для статики лендинга
    достаточно `git pull` и проверки `/promo/`.

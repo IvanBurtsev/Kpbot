@@ -60,6 +60,19 @@ class UxFixesTest(unittest.TestCase):
         self.assertEqual(script.status_code, 200)
         self.assertIn("dropzone", script.text)
 
+    def test_mobile_nav_scroll_hint_is_wired(self) -> None:
+        """B-072: правый край меню затемняется, когда пункты не влезли."""
+        script = self.client.get("/static/app.js").text
+        css = self.client.get("/static/app.css").text
+        self.assertIn("can-scroll", script)
+        self.assertIn("mask-image", css)
+
+    def test_mobile_search_field_does_not_stretch(self) -> None:
+        """B-073: в колонке поле поиска растёт по ширине, а не по высоте."""
+        css = self.client.get("/static/app.css").text
+        index = css.index(".row.filters input[type=search]")
+        self.assertIn("flex: 0 0 auto", css[index : index + 160])
+
     def test_swipe_nav_is_wired_to_header_only(self) -> None:
         """Свайп живёт в шапке и не перехватывает прокрутку таблиц."""
         script = self.client.get("/static/app.js").text
